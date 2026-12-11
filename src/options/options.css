@@ -783,6 +783,31 @@ button {
   background: #ffffff;
 }
 
+.about-text {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.65;
+}
+
+.about-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.about-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.about-link:hover {
+  text-decoration: underline;
+}
+
 .muted { color: var(--text-muted); }
 .small { font-size: 12px; }
 .mono { font-family: var(--font-mono); }
