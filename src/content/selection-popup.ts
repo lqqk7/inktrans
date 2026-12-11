@@ -1,0 +1,886 @@
+import {
+  getLanguageDef,
+  heuristicDetectLanguage,
+  LANGUAGES,
+  shouldSkipTranslation,
+} from '../shared/languages.js';
+import type { StreamPortClientMessage, StreamPortServerMessage } from '../shared/messages.js';
+import {
+  getEngineDisplayName,
+  isLocalModelId,
+  LOCAL_TRANSLATION_MODELS,
+} from '../shared/models.js';
+import {
+  domainMatchesPattern,
+  normalizeDomain,
+  resolveEngineForScene,
+} from '../shared/rules.js';
+import type { EngineId, InkTransSettings } from '../shared/types.js';
+
+const HOST_ID = 'inktrans-shadow-host';
+
+const TTS_LANG_MAP: Record<string, string> = {
+  zh: 'zh-CN',
+  'zh-Hant': 'zh-TW',
+  en: 'en-US',
+  ja: 'ja-JP',
+  ko: 'ko-KR',
+  fr: 'fr-FR',
+  de: 'de-DE',
+  es: 'es-ES',
+  pt: 'pt-BR',
+  ru: 'ru-RU',
+  it: 'it-IT',
+  ar: 'ar-SA',
+};
+
+export interface SelectionPopupCallbacks {
+  onTogglePageTranslate: () => void;
+  onOpenFloatingPanel: () => void;
+}
+
+export class SelectionPopup {
+  private settings: InkTransSettings;
+  private callbacks: SelectionPopupCallbacks;
+  private host: HTMLElement | null = null;
+  private shadow: ShadowRoot | null = null;
+  private bar: HTMLDivElement | null = null;
+  private moreMenu: HTMLDivElement | null = null;
+  private card: HTMLDivElement | null = null;
+  private port: chrome.runtime.Port | null = null;
+
+  private selectedText = '';
+  private activeRequestId: string | null = null;
+  private currentEngine: EngineId;
+  private currentTargetLang: string;
+  private anchorRect = { left: 0, top: 0, bottom: 0, width: 0 };
+  private isSpeaking = false;
+
+  constructor(settings: InkTransSettings, callbacks: SelectionPopupCallbacks) {
+    this.settings = settings;
+    this.callbacks = callbacks;
+    this.currentEngine = resolveEngineForScene(settings, 'selection');
+    this.currentTargetLang = settings.targetLang;
+    this.bindGlobalListeners();
+  }
+
+  public updateSettings(next: InkTransSettings) {
+    this.settings = next;
+    this.currentEngine = resolveEngineForScene(next, 'selection');
+    this.currentTargetLang = next.targetLang;
+    if (!this.isSelectionEnabledHere()) {
+      this.hideAll();
+    }
+  }
+
+  private isSelectionEnabledHere(): boolean {
+    if (!this.settings.selectionPopupEnabled) return false;
+    const disabled = this.settings.selectionDisabledDomains ?? [];
+    if (disabled.some((d) => domainMatchesPattern(location.hostname, d))) {
+      return false;
+    }
+    return true;
+  }
+
+  public translateTextAtSelection(text: string, engineOverride?: EngineId) {
+    const cleaned = text.trim();
+    if (!cleaned) return;
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      this.anchorRect = {
+        left: rect.left + window.scrollX,
+        top: rect.top + window.scrollY,
+        bottom: rect.bottom + window.scrollY,
+        width: rect.width,
+      };
+    } else {
+      this.anchorRect = {
+        left: window.scrollX + window.innerWidth / 2 - 160,
+        top: window.scrollY + 100,
+        bottom: window.scrollY + 120,
+        width: 120,
+      };
+    }
+    this.selectedText = cleaned;
+    if (engineOverride) {
+      this.currentEngine = engineOverride;
+    }
+    this.openCardAndTranslate();
+  }
+
+  private ensureShadowHost() {
+    if (this.host && this.shadow) return;
+
+    this.host = document.createElement('div');
+    this.host.id = HOST_ID;
+    this.host.style.cssText =
+      'position:absolute;top:0;left:0;z-index:2147483647;pointer-events:none;';
+    this.shadow = this.host.attachShadow({ mode: 'open' });
+
+    const iconUrl = chrome.runtime.getURL('assets/icons/icon32.png');
+
+    const style = document.createElement('style');
+    style.textContent = `
+      * {
+        box-sizing: border-box;
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+      }
+
+      /* Multi-action pill toolbar */
+      .bar {
+        position: absolute;
+        pointer-events: auto;
+        display: none;
+        align-items: center;
+        height: 36px;
+        padding: 3px 4px;
+        border-radius: 10px;
+        background: #1b1e24;
+        border: 1px solid rgba(255, 255, 255, 0.13);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.2);
+        user-select: none;
+        gap: 1px;
+      }
+      .bar-btn {
+        height: 28px;
+        min-width: 30px;
+        padding: 0 7px;
+        border: none;
+        border-radius: 7px;
+        background: transparent;
+        color: #e8e6e1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        cursor: pointer;
+        font-size: 12px;
+        transition: background 0.12s ease, color 0.12s ease;
+      }
+      .bar-btn:hover {
+        background: rgba(255, 255, 255, 0.11);
+        color: #ffffff;
+      }
+      .bar-btn.active {
+        background: rgba(201, 70, 46, 0.22);
+        color: #ff7a61;
+      }
+      .bar-btn.brand-btn {
+        padding: 0 6px;
+      }
+      .bar-btn.brand-btn img {
+        width: 18px;
+        height: 18px;
+        display: block;
+      }
+      .bar-btn.hymt-btn {
+        color: #f49b87;
+      }
+      .bar-btn.hymt-btn:hover {
+        background: rgba(201, 70, 46, 0.24);
+        color: #ffb4a3;
+      }
+      .bar-sep {
+        width: 1px;
+        height: 16px;
+        background: rgba(255, 255, 255, 0.12);
+        margin: 0 3px;
+        flex-shrink: 0;
+      }
+      .bar-btn svg {
+        width: 16px;
+        height: 16px;
+        display: block;
+      }
+
+      /* Overflow dropdown menu */
+      .more-menu {
+        position: absolute;
+        pointer-events: auto;
+        display: none;
+        flex-direction: column;
+        min-width: 176px;
+        padding: 4px;
+        border-radius: 10px;
+        background: #1b1e24;
+        border: 1px solid rgba(255, 255, 255, 0.13);
+        box-shadow: 0 12px 28px rgba(0, 0, 0, 0.36);
+        z-index: 2;
+      }
+      .menu-item {
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        color: #e8e6e1;
+        font-size: 12px;
+        text-align: left;
+        padding: 7px 10px;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .menu-item:hover {
+        background: rgba(255, 255, 255, 0.1);
+        color: #ffffff;
+      }
+      .menu-item.danger {
+        color: #f08672;
+      }
+      .menu-sep {
+        height: 1px;
+        background: rgba(255, 255, 255, 0.1);
+        margin: 4px 2px;
+      }
+
+      /* Translation Result Card */
+      .card {
+        position: absolute;
+        pointer-events: auto;
+        display: none;
+        width: 356px;
+        max-width: calc(100vw - 24px);
+        background: #1b1e24;
+        color: #f0eee8;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 12px;
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.38);
+        overflow: hidden;
+        font-size: 13px;
+        line-height: 1.55;
+      }
+      .card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 8px 10px;
+        background: #15171c;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+      }
+      .brand-tag {
+        font-weight: 700;
+        font-size: 12px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: #faf8f3;
+      }
+      .brand-tag img {
+        width: 16px;
+        height: 16px;
+      }
+      .head-controls {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      select {
+        font-size: 11px;
+        padding: 3px 6px;
+        border-radius: 6px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: #232730;
+        color: #f0eee8;
+        outline: none;
+      }
+      .close-btn {
+        border: none;
+        background: transparent;
+        color: #9ea3af;
+        cursor: pointer;
+        font-size: 14px;
+        padding: 0 4px;
+      }
+      .close-btn:hover { color: #ffffff; }
+      .src-preview {
+        padding: 7px 11px;
+        font-size: 11.5px;
+        color: #9ea3af;
+        border-bottom: 1px dashed rgba(255, 255, 255, 0.1);
+        max-height: 54px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .result-body {
+        padding: 11px 12px;
+        min-height: 48px;
+        max-height: 240px;
+        overflow-y: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .result-body.error { color: #f07b65; font-size: 12px; }
+      .card-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 7px 10px;
+        border-top: 1px solid rgba(255, 255, 255, 0.09);
+        background: #15171c;
+        font-size: 11px;
+      }
+      .meta { color: #9ea3af; }
+      .foot-actions { display: flex; gap: 5px; }
+      .mini-btn {
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: #232730;
+        color: #f0eee8;
+        border-radius: 6px;
+        padding: 3px 8px;
+        font-size: 11px;
+        cursor: pointer;
+      }
+      .mini-btn:hover {
+        border-color: #c9462e;
+        color: #ff9d8a;
+      }
+
+      @media (prefers-color-scheme: light) {
+        .bar, .more-menu {
+          background: #faf8f3;
+          border-color: #d8d2c6;
+          box-shadow: 0 8px 24px rgba(21, 23, 28, 0.14), 0 1px 3px rgba(21, 23, 28, 0.08);
+        }
+        .bar-btn { color: #1d2026; }
+        .bar-btn:hover { background: #ece8de; color: #15171c; }
+        .bar-btn.active { background: rgba(201, 70, 46, 0.13); color: #c9462e; }
+        .bar-btn.hymt-btn { color: #c9462e; }
+        .bar-btn.hymt-btn:hover { background: rgba(201, 70, 46, 0.12); color: #a93520; }
+        .bar-sep { background: #dfd9cc; }
+        .menu-item { color: #1d2026; }
+        .menu-item:hover { background: #ece8de; color: #15171c; }
+        .menu-item.danger { color: #c9462e; }
+        .menu-sep { background: #e5e0d5; }
+        .card {
+          background: #faf8f3;
+          color: #15171c;
+          border-color: #d4cec2;
+          box-shadow: 0 14px 36px rgba(21, 23, 28, 0.18);
+        }
+        .card-head, .card-foot {
+          background: #f2efe7;
+          border-color: #e3ded2;
+        }
+        .brand-tag { color: #15171c; }
+        select, .mini-btn {
+          background: #ffffff;
+          color: #15171c;
+          border-color: #d6d0c4;
+        }
+        .src-preview {
+          color: #666a73;
+          border-color: #e3ded2;
+        }
+        .meta, .close-btn { color: #666a73; }
+        .close-btn:hover { color: #15171c; }
+      }
+    `;
+
+    // Build sleek horizontal multi-action pill bar
+    this.bar = document.createElement('div');
+    this.bar.className = 'bar trigger';
+    this.bar.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    this.bar.innerHTML = `
+      <button class="bar-btn brand-btn btn-translate-fast" type="button" title="墨译快速翻译">
+        <img src="${iconUrl}" alt="墨译" />
+      </button>
+      <span class="bar-sep"></span>
+      <button class="bar-btn btn-translate-main" type="button" title="翻译选中文本">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 5.5h8M7 3.5v2M9.5 5.5c-.6 3.1-2.7 5.7-5.8 7.2M4.8 8.3c1.1 1.6 2.6 3.1 4.6 4.2"/>
+          <path d="M11.5 16.5l2.8-7.5 2.8 7.5M12.4 14.1h3.8"/>
+        </svg>
+      </button>
+      <button class="bar-btn hymt-btn btn-translate-hymt" type="button" title="混元 1.8B 本地精翻 (WebGPU)">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10 2.6l1.7 4.4 4.4 1.7-4.4 1.7L10 14.8l-1.7-4.4-4.4-1.7 4.4-1.7L10 2.6z"/>
+          <path d="M15.4 13.8l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z"/>
+        </svg>
+      </button>
+      <button class="bar-btn btn-speak" type="button" title="离线朗读选中文本">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3.5 8h3l4-3.5v11L6.5 12h-3a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/>
+          <path d="M13.5 7.2a4 4 0 0 1 0 5.6M15.8 5a7 7 0 0 1 0 10"/>
+        </svg>
+      </button>
+      <button class="bar-btn btn-copy-src" type="button" title="复制选中文本">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="7" y="7" width="9.5" height="9.5" rx="2"/>
+          <path d="M13 7V5.2A1.7 1.7 0 0 0 11.3 3.5H5.2A1.7 1.7 0 0 0 3.5 5.2v6.1A1.7 1.7 0 0 0 5.2 13H7"/>
+        </svg>
+      </button>
+      <span class="bar-sep"></span>
+      <button class="bar-btn btn-more" type="button" title="更多操作">
+        <svg viewBox="0 0 20 20" fill="currentColor">
+          <circle cx="10" cy="4.8" r="1.4"/>
+          <circle cx="10" cy="10" r="1.4"/>
+          <circle cx="10" cy="15.2" r="1.4"/>
+        </svg>
+      </button>
+    `;
+
+    // Overflow dropdown menu
+    this.moreMenu = document.createElement('div');
+    this.moreMenu.className = 'more-menu';
+    this.moreMenu.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    this.moreMenu.innerHTML = `
+      <button class="menu-item item-chrome" type="button">用 Chrome 原生快翻</button>
+      <button class="menu-item item-hymt" type="button">用混元 1.8B 本地精翻</button>
+      <div class="menu-sep"></div>
+      <button class="menu-item item-page" type="button">翻译 / 还原当前网页</button>
+      <button class="menu-item item-panel" type="button">打开墨译翻译浮窗</button>
+      <button class="menu-item item-options" type="button">打开设置与模型中心</button>
+      <div class="menu-sep"></div>
+      <button class="menu-item danger item-disable-site" type="button">在此网站隐藏划词条</button>
+    `;
+
+    // Bind pill bar actions
+    this.bar.querySelector('.btn-translate-fast')!.addEventListener('click', () => {
+      this.currentEngine = resolveEngineForScene(this.settings, 'selection');
+      this.openCardAndTranslate();
+    });
+    this.bar.querySelector('.btn-translate-main')!.addEventListener('click', () => {
+      this.currentEngine = resolveEngineForScene(this.settings, 'selection');
+      this.openCardAndTranslate();
+    });
+    this.bar.querySelector('.btn-translate-hymt')!.addEventListener('click', () => {
+      this.currentEngine = this.settings.enabledLocalModels[0] ?? 'hy-mt-1.8b';
+      this.openCardAndTranslate();
+    });
+    this.bar.querySelector('.btn-speak')!.addEventListener('click', () => {
+      this.toggleSpeak(this.selectedText);
+    });
+    this.bar.querySelector('.btn-copy-src')!.addEventListener('click', async () => {
+      if (!this.selectedText) return;
+      try {
+        await navigator.clipboard.writeText(this.selectedText);
+      } catch {
+        // fallback ignored
+      }
+      const btn = this.bar!.querySelector<HTMLButtonElement>('.btn-copy-src')!;
+      const origHtml = btn.innerHTML;
+      btn.classList.add('active');
+      btn.innerHTML =
+        '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></svg>';
+      setTimeout(() => {
+        btn.classList.remove('active');
+        btn.innerHTML = origHtml;
+      }, 900);
+    });
+    this.bar.querySelector('.btn-more')!.addEventListener('click', () => {
+      this.toggleMoreMenu();
+    });
+
+    // Bind overflow menu actions
+    this.moreMenu.querySelector('.item-chrome')!.addEventListener('click', () => {
+      this.currentEngine = 'chrome';
+      this.openCardAndTranslate();
+    });
+    this.moreMenu.querySelector('.item-hymt')!.addEventListener('click', () => {
+      this.currentEngine = 'hy-mt-1.8b';
+      this.openCardAndTranslate();
+    });
+    this.moreMenu.querySelector('.item-page')!.addEventListener('click', () => {
+      this.hideAll();
+      this.callbacks.onTogglePageTranslate();
+    });
+    this.moreMenu.querySelector('.item-panel')!.addEventListener('click', () => {
+      this.hideAll();
+      this.callbacks.onOpenFloatingPanel();
+    });
+    this.moreMenu.querySelector('.item-options')!.addEventListener('click', () => {
+      this.hideAll();
+      chrome.runtime.sendMessage({ type: 'OPEN_OPTIONS_PAGE', section: 'models' }).catch(() => {});
+    });
+    this.moreMenu.querySelector('.item-disable-site')!.addEventListener('click', async () => {
+      const host = normalizeDomain(location.hostname);
+      if (host) {
+        const nextList = Array.from(
+          new Set([...(this.settings.selectionDisabledDomains ?? []), host]),
+        );
+        await chrome.runtime.sendMessage({
+          type: 'UPDATE_SETTINGS',
+          patch: { selectionDisabledDomains: nextList },
+        });
+      }
+      this.hideAll();
+    });
+
+    // Build translation result card
+    this.card = document.createElement('div');
+    this.card.className = 'card';
+    this.card.addEventListener('mousedown', (e) => e.stopPropagation());
+
+    const langOptions = LANGUAGES.map(
+      (l) => `<option value="${l.code}">${l.nameZh}</option>`,
+    ).join('');
+
+    this.card.innerHTML = `
+      <div class="card-head">
+        <span class="brand-tag"><img src="${iconUrl}" alt="墨译" />墨译</span>
+        <div class="head-controls">
+          <select class="sel-engine">
+            <option value="chrome">Chrome 原生</option>
+            <option value="hy-mt">混元 1.8B</option>
+          </select>
+          <select class="sel-lang">${langOptions}</select>
+          <button class="close-btn" title="关闭 (Esc)">✕</button>
+        </div>
+      </div>
+      <div class="src-preview"></div>
+      <div class="result-body"></div>
+      <div class="card-foot">
+        <span class="meta">就绪</span>
+        <div class="foot-actions">
+          <button class="mini-btn btn-card-speak">朗读</button>
+          <button class="mini-btn btn-retry">重译</button>
+          <button class="mini-btn btn-copy">复制</button>
+        </div>
+      </div>
+    `;
+
+    this.card.querySelector('.close-btn')!.addEventListener('click', () => this.hideAll());
+    this.card.querySelector('.btn-retry')!.addEventListener('click', () => this.runStreamTranslate());
+    this.card.querySelector('.btn-card-speak')!.addEventListener('click', () => {
+      this.toggleSpeak(this.selectedText);
+    });
+    this.card.querySelector('.btn-copy')!.addEventListener('click', async () => {
+      const text = this.card?.querySelector('.result-body')?.textContent || '';
+      if (!text) return;
+      await navigator.clipboard.writeText(text);
+      const btn = this.card!.querySelector('.btn-copy')!;
+      btn.textContent = '已复制';
+      setTimeout(() => {
+        btn.textContent = '复制';
+      }, 1200);
+    });
+
+    const engineSel = this.card.querySelector<HTMLSelectElement>('.sel-engine')!;
+    engineSel.addEventListener('change', () => {
+      this.currentEngine = engineSel.value as EngineId;
+      this.runStreamTranslate();
+    });
+
+    const langSel = this.card.querySelector<HTMLSelectElement>('.sel-lang')!;
+    langSel.addEventListener('change', () => {
+      this.currentTargetLang = langSel.value;
+      this.runStreamTranslate();
+    });
+
+    this.shadow.appendChild(style);
+    this.shadow.appendChild(this.bar);
+    this.shadow.appendChild(this.moreMenu);
+    this.shadow.appendChild(this.card);
+    document.documentElement.appendChild(this.host);
+  }
+
+  private pickBestSystemVoice(langTag: string): SpeechSynthesisVoice | null {
+    const voices = window.speechSynthesis.getVoices();
+    if (!voices.length) return null;
+    const prefix = langTag.toLowerCase().split('-')[0];
+    const matched = voices.filter((v) => v.lang.toLowerCase().startsWith(prefix));
+    if (!matched.length) return null;
+    const score = (v: SpeechSynthesisVoice) => {
+      let s = 0;
+      if (v.localService) s += 10;
+      if (/premium|enhanced|siri|natural|neural/i.test(v.name)) s += 20;
+      if (v.lang.toLowerCase() === langTag.toLowerCase()) s += 5;
+      return s;
+    };
+    return matched.sort((a, b) => score(b) - score(a))[0] ?? null;
+  }
+
+  private speakWithSystem(text: string, detected: string) {
+    if (typeof window.speechSynthesis === 'undefined') return;
+    const speakBtn = this.bar?.querySelector<HTMLButtonElement>('.btn-speak');
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text.slice(0, 600));
+    const langTag = TTS_LANG_MAP[detected] ?? 'en-US';
+    utter.lang = langTag;
+    utter.rate = Math.min(1.5, Math.max(0.7, this.settings.ttsSpeed || 1.0));
+    const bestVoice = this.pickBestSystemVoice(langTag);
+    if (bestVoice) utter.voice = bestVoice;
+
+    utter.onstart = () => {
+      this.isSpeaking = true;
+      speakBtn?.classList.add('active');
+    };
+    utter.onend = () => {
+      this.isSpeaking = false;
+      speakBtn?.classList.remove('active');
+    };
+    utter.onerror = () => {
+      this.isSpeaking = false;
+      speakBtn?.classList.remove('active');
+    };
+    window.speechSynthesis.speak(utter);
+  }
+
+  private toggleSpeak(text: string) {
+    if (!text) return;
+    const speakBtn = this.bar?.querySelector<HTMLButtonElement>('.btn-speak');
+
+    if (this.isSpeaking) {
+      this.isSpeaking = false;
+      speakBtn?.classList.remove('active');
+      chrome.runtime.sendMessage({ type: 'KOKORO_STOP' }).catch(() => {});
+      if (typeof window.speechSynthesis !== 'undefined') {
+        window.speechSynthesis.cancel();
+      }
+      return;
+    }
+
+    const detected = heuristicDetectLanguage(text);
+    const useKokoro = this.settings.ttsEngine !== 'system' && detected === 'en';
+
+    if (useKokoro) {
+      this.isSpeaking = true;
+      speakBtn?.classList.add('active');
+      chrome.runtime
+        .sendMessage({
+          type: 'KOKORO_SPEAK',
+          text: text.slice(0, 600),
+          voice: this.settings.kokoroVoice,
+          speed: this.settings.ttsSpeed,
+        })
+        .then((resp: { ok?: boolean } | undefined) => {
+          if (!resp?.ok) {
+            this.isSpeaking = false;
+            speakBtn?.classList.remove('active');
+            this.speakWithSystem(text, detected);
+          }
+        })
+        .catch(() => {
+          this.isSpeaking = false;
+          speakBtn?.classList.remove('active');
+          this.speakWithSystem(text, detected);
+        });
+      return;
+    }
+
+    this.speakWithSystem(text, detected);
+  }
+
+  private toggleMoreMenu() {
+    if (!this.bar || !this.moreMenu) return;
+    const visible = this.moreMenu.style.display === 'flex';
+    if (visible) {
+      this.moreMenu.style.display = 'none';
+      return;
+    }
+    const barLeft = parseFloat(this.bar.style.left) || 0;
+    const barTop = parseFloat(this.bar.style.top) || 0;
+    const barWidth = this.bar.offsetWidth || 210;
+    const menuWidth = 180;
+    const left = Math.min(
+      window.scrollX + window.innerWidth - menuWidth - 10,
+      Math.max(window.scrollX + 10, barLeft + barWidth - menuWidth),
+    );
+    this.moreMenu.style.left = `${left}px`;
+    this.moreMenu.style.top = `${barTop + 42}px`;
+    this.moreMenu.style.display = 'flex';
+  }
+
+  private bindGlobalListeners() {
+    document.addEventListener('mouseup', (e) => {
+      if (!this.isSelectionEnabledHere()) return;
+      if (this.host && e.composedPath().includes(this.host)) return;
+
+      setTimeout(() => {
+        const sel = window.getSelection();
+        const text = sel?.toString().trim() || '';
+        if (!text || text.length < 2 || text.length > 2000 || shouldSkipTranslation(text)) {
+          if (this.bar) this.bar.style.display = 'none';
+          if (this.moreMenu) this.moreMenu.style.display = 'none';
+          return;
+        }
+        const active = document.activeElement;
+        if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+          return;
+        }
+
+        const range = sel!.rangeCount > 0 ? sel!.getRangeAt(0) : null;
+        if (!range) return;
+        const rect = range.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) return;
+
+        this.selectedText = text;
+        this.anchorRect = {
+          left: rect.left + window.scrollX,
+          top: rect.top + window.scrollY,
+          bottom: rect.bottom + window.scrollY,
+          width: rect.width,
+        };
+        this.showToolbar();
+      }, 10);
+    });
+
+    document.addEventListener('mousedown', (e) => {
+      if (this.host && e.composedPath().includes(this.host)) return;
+      this.hideAll();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        this.hideAll();
+      }
+    });
+  }
+
+  private showToolbar() {
+    this.ensureShadowHost();
+    if (!this.bar || !this.card || !this.moreMenu) return;
+    this.card.style.display = 'none';
+    this.moreMenu.style.display = 'none';
+
+    const estimatedWidth = 220;
+    const left = Math.min(
+      window.scrollX + window.innerWidth - estimatedWidth - 12,
+      Math.max(window.scrollX + 10, this.anchorRect.left),
+    );
+    const top = this.anchorRect.bottom + 8;
+    this.bar.style.left = `${left}px`;
+    this.bar.style.top = `${top}px`;
+    this.bar.style.display = 'inline-flex';
+  }
+
+  private openCardAndTranslate() {
+    this.ensureShadowHost();
+    if (!this.card || !this.bar || !this.moreMenu) return;
+
+    this.bar.style.display = 'none';
+    this.moreMenu.style.display = 'none';
+
+    const engineSel = this.card.querySelector<HTMLSelectElement>('.sel-engine')!;
+    const langSel = this.card.querySelector<HTMLSelectElement>('.sel-lang')!;
+    const enabled = new Set(this.settings.enabledLocalModels ?? ['hy-mt-1.8b']);
+    const engineOpts: string[] = ['<option value="chrome">Chrome 原生</option>'];
+    for (const m of LOCAL_TRANSLATION_MODELS) {
+      if (enabled.has(m.id) || this.currentEngine === m.id) {
+        engineOpts.push(`<option value="${m.id}">${m.shortLabel}</option>`);
+      }
+    }
+    engineSel.innerHTML = engineOpts.join('');
+    engineSel.value = this.currentEngine;
+    langSel.value = this.currentTargetLang;
+
+    this.card.querySelector('.src-preview')!.textContent = this.selectedText;
+
+    const cardWidth = 356;
+    const left = Math.min(
+      window.scrollX + window.innerWidth - cardWidth - 12,
+      Math.max(window.scrollX + 12, this.anchorRect.left),
+    );
+    const top = this.anchorRect.bottom + 10;
+    this.card.style.left = `${left}px`;
+    this.card.style.top = `${top}px`;
+    this.card.style.display = 'block';
+
+    this.runStreamTranslate();
+  }
+
+  private ensurePort(): chrome.runtime.Port {
+    if (this.port) return this.port;
+    this.port = chrome.runtime.connect({ name: 'inktrans-stream' });
+    this.port.onMessage.addListener((msg: StreamPortServerMessage) => {
+      if (!this.card || !('requestId' in msg) || msg.requestId !== this.activeRequestId) return;
+      const body = this.card.querySelector('.result-body')!;
+      const meta = this.card.querySelector('.meta')!;
+
+      if (msg.type === 'STREAM_CHUNK') {
+        body.classList.remove('error');
+        body.textContent = msg.accumulated;
+        meta.textContent = '生成中...';
+      } else if (msg.type === 'STREAM_DONE') {
+        body.classList.remove('error');
+        body.textContent = msg.result.translatedText;
+        const srcName = getLanguageDef(msg.result.detectedSourceLang).nameZh;
+        const tgtName = getLanguageDef(msg.result.targetLang).nameZh;
+        const speed = msg.result.tokensPerSec ? ` · ${msg.result.tokensPerSec} tok/s` : '';
+        meta.textContent = `${srcName}→${tgtName} · ${msg.result.durationMs}ms${speed}`;
+        this.activeRequestId = null;
+      } else if (msg.type === 'STREAM_ERROR') {
+        body.classList.add('error');
+        body.textContent = `翻译失败：${msg.error}`;
+        meta.textContent = '出错';
+        this.activeRequestId = null;
+      }
+    });
+    this.port.onDisconnect.addListener(() => {
+      this.port = null;
+    });
+    return this.port;
+  }
+
+  private runStreamTranslate() {
+    if (!this.card || !this.selectedText) return;
+    const port = this.ensurePort();
+
+    if (this.activeRequestId) {
+      port.postMessage({
+        type: 'STREAM_ABORT',
+        requestId: this.activeRequestId,
+      } satisfies StreamPortClientMessage);
+    }
+
+    const reqId = `sel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    this.activeRequestId = reqId;
+
+    const body = this.card.querySelector('.result-body')!;
+    const meta = this.card.querySelector('.meta')!;
+    body.classList.remove('error');
+    body.textContent = '正在本地翻译...';
+    meta.textContent = isLocalModelId(this.currentEngine)
+      ? `${getEngineDisplayName(this.currentEngine)} 推理中`
+      : 'Chrome 端侧翻译';
+
+    port.postMessage({
+      type: 'STREAM_TRANSLATE',
+      payload: {
+        requestId: reqId,
+        text: this.selectedText,
+        sourceLang: 'auto',
+        targetLang: this.currentTargetLang,
+        engine: this.currentEngine,
+        scene: 'selection',
+        stream: true,
+        saveHistory: true,
+        useGlossary: true,
+      },
+    } satisfies StreamPortClientMessage);
+  }
+
+  private hideAll() {
+    if (this.isSpeaking) {
+      chrome.runtime.sendMessage({ type: 'KOKORO_STOP' }).catch(() => {});
+      if (typeof window.speechSynthesis !== 'undefined') {
+        window.speechSynthesis.cancel();
+      }
+      this.isSpeaking = false;
+    }
+    if (this.activeRequestId && this.port) {
+      try {
+        this.port.postMessage({
+          type: 'STREAM_ABORT',
+          requestId: this.activeRequestId,
+        } satisfies StreamPortClientMessage);
+      } catch {
+        // ignore
+      }
+      this.activeRequestId = null;
+    }
+    if (this.bar) this.bar.style.display = 'none';
+    if (this.moreMenu) this.moreMenu.style.display = 'none';
+    if (this.card) this.card.style.display = 'none';
+  }
+}

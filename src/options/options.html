@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>墨译 InkTrans · 设置与模型中心</title>
+  <link rel="stylesheet" href="./options.css" />
+</head>
+<body>
+  <div class="layout">
+    <!-- Left Sidebar Navigation -->
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <img src="./assets/icons/icon48.png" alt="InkTrans" class="brand-logo" />
+        <div>
+          <div class="brand-title">墨译 <span class="brand-en">INKTRANS</span></div>
+          <div class="brand-ver">v0.4.0 · 纯本地开源</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" role="tablist" aria-orientation="vertical">
+        <button class="nav-item active" data-section="models">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="6" height="6"/><rect x="11" y="3" width="6" height="6"/><rect x="3" y="11" width="6" height="6"/><rect x="11" y="11" width="6" height="6"/></svg>
+          <span>模型与语音库</span>
+        </button>
+        <button class="nav-item" data-section="scenes">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 5h14M3 10h14M3 15h14"/><circle cx="7" cy="5" r="1.8" fill="currentColor"/><circle cx="13" cy="10" r="1.8" fill="currentColor"/><circle cx="9" cy="15" r="1.8" fill="currentColor"/></svg>
+          <span>场景引擎编排</span>
+        </button>
+        <button class="nav-item" data-section="webpage">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="3.5" width="15" height="13"/><line x1="2.5" y1="7.5" x2="17.5" y2="7.5"/></svg>
+          <span>网页与排版</span>
+        </button>
+        <button class="nav-item" data-section="interaction">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 14l10-10 2.5 2.5-10 10H4V14z"/></svg>
+          <span>划词与输入框</span>
+        </button>
+        <button class="nav-item" data-section="subtitle">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2.5" y="4" width="15" height="12"/><path d="M5.5 12.5h4M11.5 12.5h3M5.5 9.5h6"/></svg>
+          <span>视频双语字幕</span>
+        </button>
+        <button class="nav-item" data-section="data">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 4.5h12v11H4z"/><path d="M7 8h6M7 11.5h4"/></svg>
+          <span>术语表与历史</span>
+        </button>
+        <button class="nav-item" data-section="about">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 16.5s-5.5-3.4-5.5-7.6A3.2 3.2 0 0 1 10 6.8a3.2 3.2 0 0 1 5.5 2.1c0 4.2-5.5 7.6-5.5 7.6z"/></svg>
+          <span>关于与赞赏</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="hw-card">
+          <div class="hw-label">本机 WebGPU 状态</div>
+          <div id="sb-gpu-name" class="hw-value">检测中...</div>
+          <div class="hw-row">
+            <span id="sb-resident-count" class="muted small">常驻显存：0 个</span>
+            <button id="btn-unload-all" class="btn-link-sm" disabled>全部释放</button>
+          </div>
+        </div>
+        <div class="privacy-note">
+          零云端文本上传 · 零统计上报 · MIT 开源
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right Wide Content Workspace -->
+    <main class="content">
+      <div class="content-inner">
+
+        <!-- Section 1: Models & Voice Library -->
+        <section class="section active" data-panel="models">
+          <header class="section-header">
+            <div>
+              <h1>模型与语音库</h1>
+              <p>所有模型均在本机离线运行。已下载模型可独立选择<strong>启用</strong>（加载常驻显存）、<strong>卸载</strong>（保留磁盘缓存，暂时不用不占内存）或<strong>删除</strong>（彻底移除本地权重）。</p>
+            </div>
+          </header>
+
+          <!-- Global Local Inference Preferences -->
+          <div class="card toolbar-card">
+            <div class="toolbar-grid">
+              <div class="form-col">
+                <label for="opt-mirror">权重下载源（通用）</label>
+                <select id="opt-mirror">
+                  <option value="huggingface">Hugging Face（官方源）</option>
+                  <option value="hf-mirror">HF Mirror（中国大陆加速）</option>
+                </select>
+              </div>
+              <div class="form-col">
+                <label for="opt-dtype">WebGPU 量化精度</label>
+                <select id="opt-dtype">
+                  <option value="auto">自动（FP16 可用时优先 q4f16）</option>
+                  <option value="q4f16">q4f16（体积更小、速度更快）</option>
+                  <option value="q4">q4（高兼容回退）</option>
+                </select>
+              </div>
+              <div class="form-col">
+                <label for="opt-max-resident">显存同时常驻模型上限</label>
+                <select id="opt-max-resident">
+                  <option value="1">最多 1 个（8–16GB 推荐 · 切换自动释放旧显存）</option>
+                  <option value="2">最多 2 个（16–32GB 推荐 · 双模型 0 秒切换）</option>
+                  <option value="3">最多 3 个（32GB+ 顶配 · 三模型同时常驻）</option>
+                </select>
+              </div>
+              <div class="form-col">
+                <label for="opt-auto-unload">空闲自动释放显存</label>
+                <select id="opt-auto-unload">
+                  <option value="0">不自动释放（启用即常驻 · 推荐）</option>
+                  <option value="5">5 分钟无调用后自动卸载</option>
+                  <option value="15">15 分钟无调用后自动卸载</option>
+                  <option value="30">30 分钟无调用后自动卸载</option>
+                </select>
+              </div>
+            </div>
+            <label class="toggle-row" style="margin-top: 12px; padding-top: 12px; padding-bottom: 0; border-top: 1px solid var(--border); border-bottom: none;">
+              <span>
+                <strong>Chrome 重启时自动重新加载已启用的模型</strong>
+                <small>重新打开浏览器后自动将「已启用且本地已缓存」的翻译/语音模型拉回常驻显存，绝不自动联网下载未下载模型</small>
+              </span>
+              <input type="checkbox" id="opt-auto-restore" />
+            </label>
+          </div>
+
+          <h2 class="group-title">浏览器内置引擎（零下载 · 即装即用）</h2>
+          <div class="card model-card" id="card-chrome">
+            <div class="model-head">
+              <div class="model-title-group">
+                <div class="model-name-row">
+                  <span class="model-name">Chrome 原生端侧翻译</span>
+                  <span class="tag tag-neutral">零下载 · 极速</span>
+                </div>
+                <div class="model-repo">Chrome Built-in Translator API &amp; LanguageDetector</div>
+              </div>
+              <div class="model-head-right">
+                <span id="chrome-pill" class="state-pill">检测中...</span>
+              </div>
+            </div>
+            <p class="model-desc">谷歌浏览器内置端侧神经机翻，毫秒级响应、不吃显卡；适合整页快速浏览与快语速字幕，对技术缩写与俚语偏直白。</p>
+            <div class="spec-grid">
+              <div class="spec-item"><span class="spec-k">体量与占用</span><span class="spec-v">0 MB 扩展增重 · CPU 可跑</span></div>
+              <div class="spec-item"><span class="spec-k">速度表现</span><span class="spec-v">极速（约 8–20 ms / 句）</span></div>
+              <div class="spec-item"><span class="spec-k">推荐设备</span><span class="spec-v">任意桌面电脑（Chrome ≥ 138）</span></div>
+              <div class="spec-item"><span class="spec-k">适合场景</span><span class="spec-v">整页双语快刷、实时字幕、低配本主力</span></div>
+            </div>
+            <div class="model-foot">
+              <span id="chrome-detail" class="muted small">检测状态中...</span>
+              <div class="action-group">
+                <button id="btn-chrome-warmup" class="btn-outline">预热当前语言对语言包</button>
+              </div>
+            </div>
+          </div>
+
+          <h2 class="group-title">本地 WebGPU 开源翻译大模型（可同时启用多个 · 按需下载缓存）</h2>
+          <div id="local-models-container" class="stack-lg"></div>
+
+          <h2 class="group-title">本地神经语音合成（划词朗读 TTS）</h2>
+          <div class="card model-card" id="card-kokoro">
+            <div class="model-head">
+              <div class="model-title-group">
+                <div class="model-name-row">
+                  <span class="model-name">Kokoro-82M 本地神经语音</span>
+                  <span class="tag tag-accent">~88 MB · 广播级英文</span>
+                </div>
+                <div class="model-repo">onnx-community/Kokoro-82M-v1.0-ONNX · 独立 Offscreen Worker + Web Audio 24kHz</div>
+              </div>
+              <div class="model-head-right">
+                <span id="kokoro-pill" class="state-pill">未下载</span>
+              </div>
+            </div>
+            <p class="model-desc">完全在浏览器本地离线合成真人质感英文语音，支持 10 款美音/英音精选声线；中文、日文等其他语种自动回退本机高品质系统语音（优先 macOS Enhanced / Siri）。</p>
+            <div class="spec-grid">
+              <div class="spec-item"><span class="spec-k">下载体量</span><span class="spec-v">约 88 MB (q8) + 0.5 MB / 音色</span></div>
+              <div class="spec-item"><span class="spec-k">运行方式</span><span class="spec-v">WASM 独立 Worker（零 NaN 破音）</span></div>
+              <div class="spec-item"><span class="spec-k">推荐设备</span><span class="spec-v">任意现代桌面浏览器（无需高端显卡）</span></div>
+              <div class="spec-item"><span class="spec-k">适合场景</span><span class="spec-v">英文划词精听、生词跟读、段落播报</span></div>
+            </div>
+
+            <div id="kokoro-progress-wrap" class="progress-wrap hidden">
+              <div class="progress-head">
+                <span id="kokoro-progress-file" class="small">准备中...</span>
+                <span id="kokoro-progress-pct" class="small mono">0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="kokoro-progress-bar" class="progress-fill" style="width: 0%"></div>
+              </div>
+            </div>
+            <div id="kokoro-error" class="alert-error hidden"></div>
+
+            <div class="toolbar-grid" style="margin-top: 12px;">
+              <div class="form-col">
+                <label for="opt-tts-engine">划词朗读引擎</label>
+                <select id="opt-tts-engine">
+                  <option value="kokoro">Kokoro-82M 神经语音（英文优先，其余自动系统音）</option>
+                  <option value="system">仅使用系统语音</option>
+                </select>
+              </div>
+              <div class="form-col">
+                <label for="opt-kokoro-voice">Kokoro 音色</label>
+                <select id="opt-kokoro-voice"></select>
+              </div>
+              <div class="form-col">
+                <label for="opt-tts-speed">朗读语速</label>
+                <select id="opt-tts-speed">
+                  <option value="0.8">0.8x（慢速精听）</option>
+                  <option value="0.9">0.9x</option>
+                  <option value="1">1.0x（自然正常）</option>
+                  <option value="1.15">1.15x（轻快）</option>
+                  <option value="1.3">1.3x（快速）</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="model-foot">
+              <span id="kokoro-cache-note" class="muted small">缓存状态：检测中...</span>
+              <div id="kokoro-actions" class="action-group">
+                <button id="btn-kokoro-enable" class="btn-ink">下载并启用 (~88 MB)</button>
+                <button id="btn-kokoro-preview" class="btn-outline">试听当前音色</button>
+                <button id="btn-kokoro-stop" class="btn-outline hidden">停止播放</button>
+                <button id="btn-kokoro-unload" class="btn-outline hidden">卸载</button>
+                <button id="btn-kokoro-delete" class="btn-ghost-danger hidden">删除</button>
+                <button id="btn-kokoro-delete-cancel" class="btn-outline hidden">取消</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 2: Per-Scene Engine Orchestration -->
+        <section class="section" data-panel="scenes">
+          <header class="section-header">
+            <div>
+              <h1>场景引擎编排</h1>
+              <p>不同场景对速度和质量的要求天差地别——按需混搭多个已启用模型，兼顾极速浏览与精翻语感。</p>
+            </div>
+          </header>
+
+          <div class="card">
+            <div class="card-title">一键推荐组合（按你的电脑配置）</div>
+            <div class="preset-grid">
+              <button class="preset-card" id="preset-light">
+                <div class="preset-name">轻薄本零压力（8GB 内存）</div>
+                <div class="preset-desc">整页与字幕走 Chrome 原生；划词、输入框与浮窗走 Qwen3 0.6B（仅 543 MB）。</div>
+              </button>
+              <button class="preset-card" id="preset-balanced">
+                <div class="preset-name">均衡主力 · 推荐（16GB+）</div>
+                <div class="preset-desc">整页走 Chrome 原生（10ms 极速）；划词、输入框、字幕、浮窗全部走混元 1.8B 吃好语感。</div>
+              </button>
+              <button class="preset-card" id="preset-pro">
+                <div class="preset-name">顶配双模常驻（24GB+ / M Pro）</div>
+                <div class="preset-desc">整页 Chrome 原生；划词/输入框/字幕用混元 1.8B；浮窗长文精读用 TranslateGemma 4B，2 模型同时常驻显存。</div>
+              </button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">默认引擎与各场景独立指派</div>
+            <div class="muted small" style="margin-bottom: 12px;">可为任意场景直接指定具体模型；选择尚未启用的本地模型时会自动将其启用。</div>
+
+            <div class="scene-list">
+              <div class="scene-row">
+                <div class="scene-info">
+                  <strong>全局默认引擎</strong>
+                  <small>当下方场景选为「跟随全局默认」时使用的主力模型</small>
+                </div>
+                <select id="opt-global-engine" class="scene-select"></select>
+              </div>
+
+              <div class="scene-row">
+                <div class="scene-info">
+                  <strong>网页双语对照（整页翻译）</strong>
+                  <small>一次要翻几十段，推荐 Chrome 原生（毫秒级）或 Qwen3 0.6B</small>
+                </div>
+                <select class="scene-select" data-scene-engine="page"></select>
+              </div>
+
+              <div class="scene-row">
+                <div class="scene-info">
+                  <strong>划词弹窗 &amp; 鼠标悬停单段</strong>
+                  <small>精读重点句子与技术缩写，推荐混元 1.8B 或 TranslateGemma 4B</small>
+                </div>
+                <select class="scene-select" data-scene-engine="selection"></select>
+              </div>
+
+              <div class="scene-row">
+                <div class="scene-info">
+                  <strong>输入框原地翻译（X / GitHub 发帖）</strong>
+                  <small>对地道表达要求高，推荐混元 1.8B</small>
+                </div>
+                <select class="scene-select" data-scene-engine="input"></select>
+              </div>
+
+              <div class="scene-row">
+                <div class="scene-info">
+                  <strong>视频双语字幕（YouTube / HTML5）</strong>
+                  <small>支持提前预翻队列：追直播用 Chrome 原生，看演讲/教程推荐混元 1.8B</small>
+                </div>
+                <select class="scene-select" data-scene-engine="subtitle"></select>
+              </div>
+
+              <div class="scene-row">
+                <div class="scene-info">
+                  <strong>网页浮窗长文工作台</strong>
+                  <small>粘贴大段论文、合同或外语文章精翻，顶配设备可直接上 TranslateGemma 4B</small>
+                </div>
+                <select class="scene-select" data-scene-engine="panel"></select>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 3: Webpage & Layout -->
+        <section class="section" data-panel="webpage">
+          <header class="section-header">
+            <div>
+              <h1>网页与排版</h1>
+              <p>控制双语对照样式、原译文顺序、悬停单段快翻以及按域名的自动化规则。</p>
+            </div>
+          </header>
+
+          <div class="card">
+            <div class="card-title">默认翻译语言与双语排版</div>
+            <div class="toolbar-grid" style="margin-top: 12px;">
+              <div class="form-col">
+                <label for="opt-source-lang">默认源语言</label>
+                <select id="opt-source-lang"></select>
+              </div>
+              <div class="form-col">
+                <label for="opt-target-lang">默认目标语言</label>
+                <select id="opt-target-lang"></select>
+              </div>
+              <div class="form-col">
+                <label for="opt-bilingual-style">双语对照样式</label>
+                <select id="opt-bilingual-style">
+                  <option value="subtle">柔和墨韵（左竖线弱化）</option>
+                  <option value="underline">虚线下划线</option>
+                  <option value="card">纸感浅底卡片</option>
+                  <option value="replace">译文优先（悬停看原文）</option>
+                </select>
+              </div>
+              <div class="form-col">
+                <label for="opt-bilingual-position">译文显示位置</label>
+                <select id="opt-bilingual-position">
+                  <option value="after">译文在原文下方（默认）</option>
+                  <option value="before">译文在原文上方</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="toggle-list">
+              <label class="toggle-row">
+                <span><strong>同步翻译网页标签页标题</strong><small>开启整页翻译时同步更新 &lt;title&gt;，还原时无损恢复</small></span>
+                <input id="opt-translate-title" type="checkbox" />
+              </label>
+              <label class="toggle-row">
+                <span><strong>站内跳转自动续翻</strong><small>手动开启某站翻译后，同一域名内点击文章链接自动保持双语</small></span>
+                <input id="opt-site-continue" type="checkbox" />
+              </label>
+              <label class="toggle-row">
+                <span><strong>显示网页右侧悬浮小签</strong><small>贴右边缘的极简双按钮（一键翻译本页 + 展开轻量翻译浮窗）</small></span>
+                <input id="opt-floating-dock" type="checkbox" />
+              </label>
+              <label class="toggle-row">
+                <span><strong>鼠标悬停单段翻译</strong><small>指针停在任意段落上轻按修饰键，只翻该段（再按还原）</small></span>
+                <input id="opt-hover-translate" type="checkbox" />
+              </label>
+            </div>
+
+            <div class="inline-field">
+              <label for="opt-hover-key">悬停触发修饰键</label>
+              <select id="opt-hover-key">
+                <option value="Alt">Option / Alt（推荐）</option>
+                <option value="Control">Control / Ctrl</option>
+                <option value="Shift">Shift</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">网站自动翻译与排除规则</div>
+            <div class="muted small">优先级：永不自动翻译 &gt; 始终自动翻译 &gt; 默认手动。每行一个域名（如 <code>news.ycombinator.com</code>、<code>x.com</code>）。</div>
+            <div class="two-col" style="margin-top: 12px;">
+              <div class="form-col">
+                <label for="txt-always-domains">始终自动翻译的域名</label>
+                <textarea id="txt-always-domains" rows="5" placeholder="x.com&#10;news.ycombinator.com&#10;arxiv.org"></textarea>
+              </div>
+              <div class="form-col">
+                <label for="txt-never-domains">永不自动翻译的域名</label>
+                <textarea id="txt-never-domains" rows="5" placeholder="localhost&#10;github.com"></textarea>
+              </div>
+            </div>
+            <div class="card-actions-right">
+              <span id="domain-save-msg" class="muted small"></span>
+              <button id="btn-save-domains" class="btn-ink">保存域名规则</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 4: Selection & Input -->
+        <section class="section" data-panel="interaction">
+          <header class="section-header">
+            <div>
+              <h1>划词与输入框</h1>
+              <p>配置横向划词多工具胶囊菜单、输入框语言自动识别和触发方式。</p>
+            </div>
+          </header>
+
+          <div class="card">
+            <div class="card-title">划词翻译胶囊</div>
+            <div class="toggle-list">
+              <label class="toggle-row">
+                <span><strong>启用划词多工具胶囊菜单</strong><small>选中文本后弹出轻量胶囊（快翻 / 本地模型精翻 / Kokoro 朗读 / 复制 / 更多）</small></span>
+                <input id="opt-selection" type="checkbox" />
+              </label>
+            </div>
+            <div class="form-col" style="margin-top: 12px;">
+              <label for="txt-sel-disabled">隐藏划词胶囊的域名（每行一个）</label>
+              <textarea id="txt-sel-disabled" rows="3" placeholder="example.com"></textarea>
+            </div>
+            <div class="card-actions-right">
+              <button id="btn-save-sel-domains" class="btn-outline">保存划词排除域名</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">输入框原地翻译（适配 X / GitHub 等富文本编辑器）</div>
+            <div class="toggle-list">
+              <label class="toggle-row">
+                <span><strong>启用输入框翻译（快捷键 Alt+E）</strong><small>在网页输入框或评论区写母语一键转外语</small></span>
+                <input id="opt-input-translate" type="checkbox" />
+              </label>
+              <label class="toggle-row">
+                <span><strong>自动匹配当前网页语言</strong><small>在日文站敲中文自动译为日文、英文站自动译为英文；同语种时走兜底语言</small></span>
+                <input id="opt-input-auto-lang" type="checkbox" />
+              </label>
+              <label class="toggle-row">
+                <span><strong>连按三次空格触发</strong><small>输入完成后末尾快速连敲 3 下空格原地替换译文</small></span>
+                <input id="opt-triple-space" type="checkbox" />
+              </label>
+            </div>
+            <div class="inline-field">
+              <label for="opt-input-lang">输入框兜底目标语言</label>
+              <select id="opt-input-lang"></select>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 5: Video Subtitles -->
+        <section class="section" data-panel="subtitle">
+          <header class="section-header">
+            <div>
+              <h1>视频双语字幕</h1>
+              <p>YouTube 自动拦截字幕轨并合并 ASR 碎词提前预翻；通用网页 HTML5 &lt;video&gt; 自动接管 WebVTT 字幕轨并支持全屏。</p>
+            </div>
+          </header>
+
+          <div class="card">
+            <div class="toggle-list">
+              <label class="toggle-row">
+                <span><strong>启用视频双语字幕</strong><small>在 YouTube 播放器右下角提供「墨」快捷开关，并在 HTML5 视频上自动显示双语字幕</small></span>
+                <input id="opt-subtitle-enabled" type="checkbox" />
+              </label>
+            </div>
+            <div class="toolbar-grid" style="margin-top: 12px;">
+              <div class="form-col">
+                <label for="opt-subtitle-mode">字幕显示模式</label>
+                <select id="opt-subtitle-mode">
+                  <option value="bilingual">双语对照（译文在上 + 原文在下）</option>
+                  <option value="target-only">仅显示译文</option>
+                </select>
+              </div>
+              <div class="form-col">
+                <label for="opt-subtitle-size">字幕字号</label>
+                <select id="opt-subtitle-size">
+                  <option value="sm">紧凑（小）</option>
+                  <option value="md">适中（默认）</option>
+                  <option value="lg">醒目（大）</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 6: Glossary & History -->
+        <section class="section" data-panel="data">
+          <header class="section-header">
+            <div>
+              <h1>术语表与本地历史</h1>
+              <p>术语表在混元 1.8B 与 Qwen3 0.6B 翻译时自动按命中词条注入；全部记录仅保存在浏览器本地。</p>
+            </div>
+          </header>
+
+          <div class="card">
+            <div class="card-title">自定义术语表</div>
+            <div class="glossary-add-row">
+              <input id="opt-gloss-src" type="text" placeholder="原文术语（如 race condition）" />
+              <input id="opt-gloss-tgt" type="text" placeholder="指定译文（如 竞态条件）" />
+              <button id="btn-opt-gloss-add" class="btn-ink">添加词条</button>
+            </div>
+            <div id="opt-glossary-list" class="data-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head-row">
+              <div>
+                <div class="card-title">本地翻译历史</div>
+                <div id="opt-history-count" class="muted small">共 0 条记录</div>
+              </div>
+              <button id="btn-opt-clear-history" class="btn-ghost-danger">清空全部历史</button>
+            </div>
+            <div id="opt-history-list" class="data-list"></div>
+          </div>
+        </section>
+
+        <!-- Section 7: About & Tip -->
+        <section class="section" data-panel="about">
+          <header class="section-header">
+            <div>
+              <h1>关于与赞赏</h1>
+              <p>墨译（InkTrans）是一款免费、开源、100% 本地离线运行的浏览器翻译扩展。</p>
+            </div>
+          </header>
+
+          <div class="card">
+            <div class="card-title">数据与开源承诺</div>
+            <p class="muted small" style="margin: 6px 0 0; line-height: 1.7;">
+              所有网页、划词、输入框与视频字幕翻译均在本机浏览器内完成，零云端文本上传、零账号登录、零广告、零行为统计。代码基于 MIT 协议开源，全部功能永久免费使用。
+            </p>
+          </div>
+
+          <div class="card reward-card" id="reward-card" hidden>
+            <div class="reward-head">
+              <span class="reward-ico" aria-hidden="true">🐱</span>
+              <div>
+                <div class="card-title" style="margin-bottom: 2px;">赞赏（工具永久免费使用，赞赏随缘）</div>
+                <div class="muted small">赏口猫粮，随缘就好</div>
+              </div>
+            </div>
+            <div class="reward-qr-wrap">
+              <img id="reward-img" src="./assets/reward.png" alt="作者的赞赏码，用手机扫码" />
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+  <script type="module" src="./options.js"></script>
+</body>
+</html>

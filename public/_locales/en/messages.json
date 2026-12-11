@@ -1,0 +1,20 @@
+{
+  "extName": {
+    "message": "InkTrans — Local Dual-Engine Translator"
+  },
+  "extShortName": {
+    "message": "InkTrans"
+  },
+  "extDescription": {
+    "message": "Free, open-source, 100% local Chrome translator: Built-in Translator API + multi-model WebGPU LLMs (Qwen3 / Hunyuan 1.8B / TranslateGemma 4B) + Kokoro-82M neural TTS."
+  },
+  "actionTitle": {
+    "message": "Open InkTrans Settings & Model Center"
+  },
+  "cmdTogglePage": {
+    "message": "Toggle bilingual page translation"
+  },
+  "cmdOpenPanel": {
+    "message": "Toggle InkTrans floating panel"
+  }
+}

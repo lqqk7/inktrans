@@ -1,0 +1,20 @@
+{
+  "extName": {
+    "message": "墨译 InkTrans — 纯本地双引擎翻译"
+  },
+  "extShortName": {
+    "message": "墨译"
+  },
+  "extDescription": {
+    "message": "免费开源、零云端上传的纯本地翻译扩展：Chrome 内置端侧翻译 + 多档 WebGPU 本地大模型（Qwen3 / 混元 1.8B / TranslateGemma 4B）+ Kokoro-82M 本地神经语音。"
+  },
+  "actionTitle": {
+    "message": "打开墨译设置与模型管理中心"
+  },
+  "cmdTogglePage": {
+    "message": "开启或还原当前网页双语对照翻译"
+  },
+  "cmdOpenPanel": {
+    "message": "打开或收起墨译网页浮窗"
+  }
+}
