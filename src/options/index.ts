@@ -616,24 +616,49 @@ function renderAll() {
   renderHistory();
 }
 
-function connectPort() {
+function updateModelStatus(status: AllModelsStatus) {
+  allModelsStatus = status;
+  renderSidebarHardware();
+  renderLocalModelsList();
+  populateEngineSelects();
+}
+
+function updateVoiceStatus(status: KokoroStatus) {
+  kokoroStatus = status;
+  renderKokoroCard();
+}
+
+function connectPort(reconnecting = false) {
   if (port) return;
-  port = chrome.runtime.connect({ name: 'inktrans-stream' });
-  port.onMessage.addListener((msg: StreamPortServerMessage) => {
+  const connection = chrome.runtime.connect({ name: 'inktrans-stream' });
+  port = connection;
+  connection.onMessage.addListener((msg: StreamPortServerMessage) => {
     if (msg.type === 'MODEL_STATUS_EVENT' && msg.allModels) {
-      allModelsStatus = msg.allModels;
-      renderSidebarHardware();
-      renderLocalModelsList();
-      populateEngineSelects();
+      updateModelStatus(msg.allModels);
     } else if (msg.type === 'KOKORO_STATUS_EVENT') {
-      kokoroStatus = msg.status;
-      renderKokoroCard();
+      updateVoiceStatus(msg.status);
     }
   });
-  port.onDisconnect.addListener(() => {
+  connection.onDisconnect.addListener(() => {
     port = null;
-    setTimeout(connectPort, 600);
+    setTimeout(() => connectPort(true), 600);
   });
+
+  if (!reconnecting) return;
+  // Catch changes missed while disconnected, without overwriting newer events
+  // or resetting unrelated form fields. Keep the last snapshot on read failure.
+  const models = allModelsStatus;
+  const voice = kokoroStatus;
+  sendBg<AllModelsStatus>({ type: 'MODEL_GET_ALL_STATUS' })
+    .then((status) => {
+      if (port === connection && allModelsStatus === models) updateModelStatus(status);
+    })
+    .catch((err) => console.warn('无法同步翻译模型状态', err));
+  sendBg<KokoroStatus>({ type: 'KOKORO_GET_STATUS' })
+    .then((status) => {
+      if (port === connection && kokoroStatus === voice) updateVoiceStatus(status);
+    })
+    .catch((err) => console.warn('无法同步语音模型状态', err));
 }
 
 function parseDomainLines(raw: string): string[] {

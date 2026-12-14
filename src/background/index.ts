@@ -4,11 +4,7 @@ import type {
   StreamPortClientMessage,
   StreamPortServerMessage,
 } from '../shared/messages.js';
-import {
-  getLocalModelSpec,
-  isLocalModelId,
-  KOKORO_MODEL_ID,
-} from '../shared/models.js';
+import { isLocalModelId } from '../shared/models.js';
 import { resolveEngineForScene } from '../shared/rules.js';
 import {
   appendHistory,
@@ -24,8 +20,6 @@ import type {
   ChromeEngineStatus,
   EngineId,
   KokoroStatus,
-  LocalTranslationModelId,
-  ModelStatus,
   TranslateRequest,
   TranslateResult,
 } from '../shared/types.js';
@@ -38,50 +32,6 @@ const translationCache = new Map<string, TranslateResult>();
 
 const streamPortsByRequest = new Map<string, chrome.runtime.Port>();
 const connectedPorts = new Set<chrome.runtime.Port>();
-
-function makeEmptyModelStatus(id: LocalTranslationModelId): ModelStatus {
-  const spec = getLocalModelSpec(id);
-  return {
-    state: 'idle',
-    localModelId: spec.id,
-    modelId: spec.repoId,
-    mirror: 'huggingface',
-    dtype: null,
-    progress: 0,
-    loadedBytes: 0,
-    totalBytes: 0,
-    currentFile: '',
-    cached: false,
-    webgpuSupported: false,
-    fp16Supported: false,
-    gpuName: '',
-  };
-}
-
-let cachedAllModels: AllModelsStatus = {
-  webgpuSupported: false,
-  fp16Supported: false,
-  gpuName: '',
-  loadedModelIds: [],
-  models: {
-    'qwen3-0.6b': makeEmptyModelStatus('qwen3-0.6b'),
-    'hy-mt-1.8b': makeEmptyModelStatus('hy-mt-1.8b'),
-    'translategemma-4b': makeEmptyModelStatus('translategemma-4b'),
-  },
-};
-
-let cachedKokoroStatus: KokoroStatus = {
-  state: 'idle',
-  modelId: KOKORO_MODEL_ID,
-  mirror: 'huggingface',
-  voice: 'af_heart',
-  progress: 0,
-  loadedBytes: 0,
-  totalBytes: 0,
-  currentFile: '',
-  cached: false,
-  speaking: false,
-};
 
 function cacheKey(req: TranslateRequest, engine: EngineId, glossaryHash: string): string {
   return `${engine}|${req.sourceLang}|${req.targetLang}|${glossaryHash}|${req.text}`;
@@ -280,7 +230,6 @@ async function restoreResidentModelsOnStartup(): Promise<void> {
       mirror: settings.modelMirror,
       modelDtype: settings.modelDtype,
     });
-    cachedAllModels = all;
 
     // Only restore models that are both enabled by user AND already cached on disk (never auto-download on startup)
     const maxSlots = Math.min(3, Math.max(1, settings.maxResidentModels || 1));
@@ -293,7 +242,7 @@ async function restoreResidentModelsOnStartup(): Promise<void> {
 
     for (const localModelId of toRestore) {
       try {
-        cachedAllModels = await sendToOffscreen<AllModelsStatus>({
+        await sendToOffscreen<AllModelsStatus>({
           type: 'OFFSCREEN_MODEL_PREPARE',
           target: 'offscreen',
           localModelId,
@@ -316,7 +265,7 @@ async function restoreResidentModelsOnStartup(): Promise<void> {
           voice: settings.kokoroVoice,
         });
         if (ks.cached && ks.state !== 'ready') {
-          cachedKokoroStatus = await sendToOffscreen<KokoroStatus>({
+          await sendToOffscreen<KokoroStatus>({
             type: 'OFFSCREEN_KOKORO_PREPARE',
             target: 'offscreen',
             mirror: settings.modelMirror,
@@ -374,16 +323,8 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'inktrans-stream') return;
   connectedPorts.add(port);
 
-  port.postMessage({
-    type: 'MODEL_STATUS_EVENT',
-    status: cachedAllModels.models['hy-mt-1.8b'],
-    allModels: cachedAllModels,
-  } satisfies StreamPortServerMessage);
-  port.postMessage({
-    type: 'KOKORO_STATUS_EVENT',
-    status: cachedKokoroStatus,
-  } satisfies StreamPortServerMessage);
-
+  // Clients read initial state via GET_STATE. A restarted service worker has no
+  // authoritative model snapshot to replay when an existing page reconnects.
   port.onDisconnect.addListener(() => {
     connectedPorts.delete(port);
     for (const [reqId, p] of streamPortsByRequest.entries()) {
@@ -438,22 +379,8 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
     return false;
   }
 
-  if (message.type === 'MODEL_STATUS_EVENT') {
-    if (message.allModels) {
-      cachedAllModels = message.allModels;
-    } else {
-      cachedAllModels.models[message.status.localModelId] = message.status;
-    }
-    broadcastToPorts({
-      type: 'MODEL_STATUS_EVENT',
-      status: message.status,
-      allModels: cachedAllModels,
-    });
-    return false;
-  }
-  if (message.type === 'KOKORO_STATUS_EVENT') {
-    cachedKokoroStatus = message.status;
-    broadcastToPorts({ type: 'KOKORO_STATUS_EVENT', status: message.status });
+  if (message.type === 'MODEL_STATUS_EVENT' || message.type === 'KOKORO_STATUS_EVENT') {
+    broadcastToPorts(message);
     return false;
   }
   if (message.type === 'OFFSCREEN_STREAM_CHUNK') {
@@ -534,8 +461,6 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
               voice: settings.kokoroVoice,
             }),
           ]);
-          cachedAllModels = allModelsStatus;
-          cachedKokoroStatus = kokoroStatus;
           const primaryLocal = settings.localModelId || 'hy-mt-1.8b';
           const response: AppStateResponse = {
             settings,
@@ -584,7 +509,6 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             mirror: settings.modelMirror,
             modelDtype: settings.modelDtype,
           });
-          cachedAllModels = all;
           sendResponse({ ok: true, data: all });
           break;
         }
@@ -596,7 +520,6 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             mirror: settings.modelMirror,
             modelDtype: settings.modelDtype,
           });
-          cachedAllModels = all;
           const targetId = message.localModelId ?? settings.localModelId ?? 'hy-mt-1.8b';
           sendResponse({ ok: true, data: all.models[targetId] });
           break;
@@ -615,7 +538,6 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             maxResidentModels: settings.maxResidentModels,
             autoUnloadMinutes: settings.autoUnloadMinutes,
           });
-          cachedAllModels = all;
           sendResponse({ ok: true, data: all.models[localModelId] });
           break;
         }
@@ -625,7 +547,6 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             target: 'offscreen',
             localModelId: message.localModelId,
           });
-          cachedAllModels = all;
           const targetId = message.localModelId ?? 'hy-mt-1.8b';
           sendResponse({ ok: true, data: all.models[targetId] });
           break;
@@ -640,7 +561,6 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             mirror: settings.modelMirror,
             modelDtype: settings.modelDtype,
           });
-          cachedAllModels = all;
           translationCache.clear();
           sendResponse({ ok: true, data: all.models[localModelId] });
           break;
@@ -653,7 +573,6 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             mirror: settings.modelMirror,
             voice: settings.kokoroVoice,
           });
-          cachedKokoroStatus = status;
           sendResponse({ ok: true, data: status });
           break;
         }
@@ -665,7 +584,6 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             mirror: message.mirror ?? settings.modelMirror,
             voice: message.voice ?? settings.kokoroVoice,
           });
-          cachedKokoroStatus = status;
           sendResponse({ ok: true, data: status });
           break;
         }
@@ -691,7 +609,6 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             type: 'OFFSCREEN_KOKORO_STOP',
             target: 'offscreen',
           });
-          cachedKokoroStatus = status;
           sendResponse({ ok: true, data: status });
           break;
         }
@@ -700,7 +617,6 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             type: 'OFFSCREEN_KOKORO_UNLOAD',
             target: 'offscreen',
           });
-          cachedKokoroStatus = status;
           sendResponse({ ok: true, data: status });
           break;
         }
@@ -712,7 +628,6 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             mirror: settings.modelMirror,
             voice: settings.kokoroVoice,
           });
-          cachedKokoroStatus = status;
           sendResponse({ ok: true, data: status });
           break;
         }
