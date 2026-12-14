@@ -5,6 +5,7 @@
 <h1>InkTrans (墨译)</h1>
 
 <p>
+  <a href="https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb"><img src="https://img.shields.io/badge/Chrome_Web_Store-4285F4?logo=googlechrome&logoColor=white" alt="Install from the Chrome Web Store"></a>
   <img src="https://img.shields.io/github/manifest-json/v/lqqk7/inktrans?filename=public/manifest.json&label=version&color=059669" alt="version">
   <a href="https://github.com/lqqk7/inktrans/releases"><img src="https://img.shields.io/github/downloads/lqqk7/inktrans/total?color=10B981" alt="downloads"></a>
   <img src="https://img.shields.io/badge/Chrome-138%2B-059669?logo=googlechrome&logoColor=white" alt="Chrome 138+">
@@ -25,7 +26,7 @@
 
 ## Install
 
-> The Chrome Web Store listing is being prepared and will be linked here once review is approved.
+**[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb)**
 
 ### Manual install
 

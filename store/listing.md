@@ -1,27 +1,100 @@
-# Chrome 应用商店发包与提审材料
+# 墨译 InkTrans 0.4.0 · Chrome 应用商店发布材料
 
-适用版本：0.4.0。各段可直接粘贴到 Chrome 应用商店开发者信息中心（Chrome Web Store Developer Dashboard）的对应栏位。
+**已上架**　[从 Chrome 应用商店安装墨译](https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb)
 
-> 当前状态：首次提审准备阶段。审核通过后，请将生成的商店链接与扩展 ID 补入本文件顶部、`README.md`、`README.en.md` 以及 GitHub Release 说明。
+扩展 ID 为 `nfliboaeadadophfcmldafkhhefpninb`。2026 年 12 月 14 日核验中英文公开页面，版本均为 0.4.0。
 
-## 提交步骤
+## 0.4.0 提审记录
 
-1. 打开 https://chrome.google.com/webstore/devconsole 。确认 Google 账号已开启两步验证，账号设置中的联系邮箱已验证。
-2. 点击「新增内容（New Item）」，上传安装包 `release/inktrans-0.4.0.zip`（运行 `pnpm build && pnpm zip` 生成）。
-3. 填写「商品详情」（第一节）。扩展安装包内置 `zh_CN` 与 `en` 两种语言，后台可切换语言分别填写中文与英文说明并上传截图。
-4. 填写「隐私权规范」（第二节）。
-5. 填写「分发」（第三节）和「审核测试说明」（第四节）。
-6. 提交审核。建议在提交确认框中**取消勾选「审核通过后自动发布」**，待审核通过后核对无误再手动点击发布（审核通过后有 30 天手动发布窗口）。
-7. 正式发布后，将商店链接与徽章补入 `README.md` 与 `README.en.md` 并推送更新。
-
-图片素材均已按商店尺寸规范放入仓库 `store/` 目录：
-- 商店图标 128×128：`public/assets/icons/icon128.png`
-- 5 张屏幕截图 1280×800：`store/1-floating.png`、`store/2-models.png`、`store/3-scenes.png`、`store/4-selection.png`、`store/5-about.png`
-- 小型宣传图块 440×280：`store/promo-440x280.png`
-
----
+首次审核因中英文商品说明列举多个网站名称被拒（Yellow Argon）。修订时移除了站点清单，改用实际使用场景介绍功能。后续更新时需分别预览两个语言版本，避免重复堆砌关键词。参见 [Chrome 应用商店违规排查指南](https://developer.chrome.com/docs/webstore/troubleshooting)。
 
 ## 一、商品详情
+
+### 详细说明（简体中文）
+
+```text
+不传云端，本地直译。
+
+墨译是一款免费开源的 Chrome 翻译扩展。读外文资料时，先用浏览器内置翻译通读整页，遇到一句难懂的话，选中它，换本地大模型再译一次。两种引擎都在你的电脑上运行，原文无需发给云端翻译服务。
+
+【双引擎，按场景搭配】
+
+默认使用 Chrome 内置翻译，无需安装额外软件或配置 API 密钥。首次使用某个语言组合时，浏览器可能需要下载语言包。
+
+如果设备支持 WebGPU，还可以直接在浏览器里运行大模型。网页、划词、输入框、字幕和浮窗都能单独指定引擎。比如，整页阅读用内置翻译，划词和写回复用混元，读论文时把长段落放进浮窗交给 TranslateGemma。
+
+【三档本地模型，按需下载】
+
+• Qwen3 0.6B（约 543 MB）体积最小，适合内存有限的电脑和日常短句翻译。
+• 混元 HY-MT1.5 1.8B（约 1.14 GB）适合中英互译。阅读技术文档时，可以把专业词汇和惯用译法加入术语表，供模型翻译时参考。
+• TranslateGemma 4B（约 2.53 GB）适合多语种阅读和长段落精读，对设备内存要求较高。
+
+以上为常用量化版本的下载大小。模型缓存后可离线翻译。不用时可以卸载模型来释放内存，下次启用无需重新下载。想腾出磁盘空间，也可以直接删除缓存。
+
+【从阅读到写作，留在当前网页就能完成】
+
+1. 网页双语对照
+优先翻译眼前的段落，向下滚动时继续翻译新内容。译文可以放在原文上方或下方，也能同步翻译标签页标题。按住 Alt（Mac 上为 Option）悬停即可只翻一段。常读的网站可以设为始终翻译或从不翻译。
+
+2. 划词翻译与朗读
+选中文字，直接在旁边的工具条上快翻、换模型精翻、复制或朗读。下载 Kokoro-82M 英语语音模型后，可离线使用 10 种英美音色。也可调用系统语音，是否联网取决于所选音色。
+
+3. 输入框原地翻译
+在外语网页上用中文写好回复，按 Alt+E 或连按三次空格，墨译会根据网页语言把输入框里的文字替换为译文。检查后再自行发送，支持普通输入框和部分富文本编辑器。
+
+4. 视频双语字幕
+利用视频已有的字幕轨，对部分自动生成的零碎字幕合并断句，提前翻译即将播放的内容。可切换双语或仅显示译文，支持三档字号和全屏观看。
+
+5. 浮窗翻译工作台
+从网页右侧打开可拖动的浮窗，粘贴长段落、对照不同引擎的译文，或找回刚才翻过的句子。浮窗不挤占网页宽度。
+
+【隐私与费用】
+
+设置、术语表和翻译历史保存在本机浏览器中。划词、输入框和浮窗的翻译记录可随时清空。无需注册，无广告，无遥测，全部功能免费。设置页提供自愿赞赏入口。
+```
+
+### 详细说明（English）
+
+```text
+Read a whole page with Chrome’s built-in translator. When a sentence needs a closer look, select it and try a second translation with a local AI model. InkTrans runs both engines on your computer, without sending your text to a cloud translation service.
+
+Choose an engine for each task
+
+InkTrans is a free, open-source Chrome extension. Start with the built-in translator. No extra software or API key is needed. Chrome may download a language pack the first time you use a language pair.
+
+On devices with WebGPU, you can also run translation models directly in the browser. Choose separate engines for webpages, selections, text fields, captions and the floating panel. For example, use built-in translation for entire pages, Hunyuan for selected sentences and replies, and TranslateGemma for longer passages in the panel.
+
+Download only the models you need
+
+• Qwen3 0.6B (about 543 MB) is the smallest option, useful for short passages and computers with limited memory.
+• Hunyuan HY-MT1.5 1.8B (about 1.14 GB) is a good fit for Chinese and English. Add technical terms and your preferred translations to the glossary to guide the model.
+• TranslateGemma 4B (about 2.53 GB) supports multilingual reading and longer passages on devices with more memory.
+
+Sizes are approximate downloads for the listed models in a common quantized format. Once cached, models work offline. Unload a model to free memory without downloading it again next time, or delete its cache to reclaim disk space.
+
+Five ways to translate without leaving the page
+
+1. Read bilingual webpages
+InkTrans translates visible paragraphs first and continues as you scroll. Place the translation above or below the original, translate tab titles and set sites to always or never translate. Hold Alt (Option on Mac) and hover to translate just one paragraph.
+
+2. Select text and listen
+Use the selection toolbar to get a quick translation, try a different model, copy text or hear it aloud. Download Kokoro-82M for offline English speech with 10 US and UK voices. System voices are also available and may require an internet connection.
+
+3. Write in another language
+Draft a reply in your own language. Press Alt+E or tap the space bar three times to translate it in place using the page language as the target. Review the result before sending. Works in standard text fields and supported rich text editors.
+
+4. Follow video captions
+InkTrans uses existing captions. On supported players, it joins fragmented automatic captions into sentences and translates upcoming lines ahead of playback. Show both languages or translations only, choose from three text sizes and watch in full screen.
+
+5. Compare translations in a floating panel
+Open the draggable panel from the right edge of the page. Paste a longer passage, compare results from different engines or look up a previous translation without resizing the page.
+
+Privacy and pricing
+
+Settings, glossary entries and translation history stay in your browser. Clear saved translations from selections, text fields and the floating panel at any time. No account, ads or telemetry. All features are free. Donations in Settings are optional.
+```
+
+### 安装包信息（仅供核对）
 
 **名称**（取自安装包 `_locales/*/messages.json`，后台不可改）：
 - 中文：`墨译 InkTrans — 纯本地双引擎翻译`
@@ -32,56 +105,6 @@
 - English：`Free, open-source, 100% local Chrome translator: Built-in Translator API + multi-model WebGPU LLMs (Qwen3 / Hunyuan 1.8B / TranslateGemma 4B) + Kokoro-82M neural TTS.`
 
 **类别**：生产工具（Productivity）　**语言**：中文（简体）、English。
-
-**详细说明（简体中文）**：
-
-```text
-墨译（InkTrans）是一款免费、开源、100% 在本机浏览器内运行的翻译扩展。无需云端翻译 API，无需安装 Ollama 等本地服务，不上传任何待翻译文本。
-
-【浏览器原生 + 多档 WebGPU 本地大模型】
-• 默认使用 Chrome 138+ 内置端侧 Translator API，零下载、毫秒级响应、不吃显卡。
-• 可按需启用并混搭三档开源本地翻译大模型（在浏览器 WebGPU 内离线运行，下载缓存后断网可用）：
-  - Qwen3 0.6B（543 MB）：轻量极速，适合 8–16GB 轻薄本。
-  - 腾讯混元 HY-MT1.5 1.8B（1.14 GB）：均衡主力，中英语感自然，懂技术缩写与网络语境，原生支持术语表精准干预。
-  - Google TranslateGemma 4B（2.53 GB）：旗舰质量，覆盖 100+ 语种，适合论文与长文精读。
-• 支持同时启用多个模型，按场景独立指派不同模型（例如整页双语走 Chrome 原生极速，划词、输入框与字幕走混元 1.8B，浮窗长文走 TranslateGemma 4B）。
-• 已下载模型提供清晰的三态管理：启用（常驻显存，支持重启自动恢复）、卸载（释放显存/内存且保留本地缓存）、删除（二次确认彻底清理本地权重）。
-
-【五大高频翻译场景】
-1. 网页双语对照与悬停单段翻译：视口优先懒加载与无限滚动追踪；针对 X、GitHub、Reddit、Hacker News、Medium/Substack、arXiv 精选排版适配；支持鼠标悬停 + Option/Alt 仅翻单段、译文置于原文上方或下方、同步翻译标签页标题、按域名设置始终/永不自动翻译，一键无损还原原页。
-2. 划词多工具胶囊条与离线神经语音：选中文本弹出 Shadow DOM 样式隔离的工具胶囊（快翻、本地大模型精翻、朗读、复制、隐藏），支持流式出字；内置可选 Kokoro-82M 本地神经语音（~88 MB，10 款自然英/美音色离线 24kHz 朗读，非英文自动回退本机高品质系统语音）。
-3. 输入框原地翻译：支持普通输入框与 X、GitHub 等富文本编辑器，按 Alt+E 或连按三次空格原地替换，并自动匹配当前网页语言（日文站敲中文自动变日文、英文站自动变英文）。
-4. 视频双语字幕：支持 YouTube 字幕轨自动合并 ASR 碎词断句与提前预翻（播放器内嵌开关），同时支持标准 HTML5 视频字幕与全屏显示。
-5. 精简网页浮窗 + 宽屏设置中心：网页右侧保留极简悬浮签与可拖拽浮窗，不挤占页面宽度；点击工具栏图标直达宽屏左侧导航设置中心。
-
-【数据与费用】
-翻译文本、自定义术语表、本地历史与偏好设置全部留在本地浏览器，零云端上传，无账号注册，无广告，无遥测，全部功能永久免费并基于 MIT 开源。设置页「关于与赞赏」含有一张随缘赞赏码，是否赞赏不影响任何功能。
-```
-
-**详细说明（English）**：
-
-```text
-InkTrans is a free, open-source, 100% local Chrome translation extension. No cloud translation APIs, no external Ollama daemon, and zero text uploads.
-
-BUILT-IN TRANSLATOR + MULTI-MODEL WEBGPU LLMS
-• Uses Chrome 138+ built-in Translator & LanguageDetector API by default — zero extra downloads, millisecond latency, works on any desktop.
-• Optionally download and run up to three open-source ONNX translation models directly inside Chrome via WebGPU (cached locally for offline use):
-  - Qwen3 0.6B (543 MB): Ultra-lightweight for 8–16 GB laptops.
-  - Tencent Hunyuan HY-MT1.5 1.8B (1.14 GB): Balanced workhorse with natural phrasing and native custom glossary support.
-  - Google TranslateGemma 4B (2.53 GB): Flagship quality across 100+ languages for papers and long-form reading.
-• Enable multiple models simultaneously and assign different models to different scenes (e.g., Chrome Built-in for full webpages, Hunyuan 1.8B for selections/inputs/subtitles, TranslateGemma 4B for long-form workbench reading).
-• Clear 3-state model management: Enable (keep resident in VRAM with optional auto-restore on Chrome startup), Unload (free RAM/VRAM while keeping cached weights on disk), and Delete (remove cached files).
-
-FIVE CORE WORKFLOWS
-1. Bilingual Webpages & Hover Paragraph Toggle: Viewport-first lazy translation with dynamic feed support, curated selectors for X, GitHub, Reddit, Hacker News, Medium/Substack, and arXiv, hover + Option/Alt single-paragraph toggle, translation above or below original, page title translation, per-domain rules, and lossless restore.
-2. Selection Pill & Local Neural Read-Aloud: Style-isolated Shadow DOM pill bar with instant translate, local LLM refine, read-aloud, copy, and per-site hide. Includes optional Kokoro-82M local neural TTS (~88 MB, 10 natural US/UK English voices at 24 kHz, with automatic OS voice fallback for other languages).
-3. In-Place Input Translator: Press Alt+E or triple-space inside <input>, <textarea>, or contenteditable editors (X, GitHub, etc.), automatically matching the host page's language.
-4. Bilingual Video Subtitles: Merges fragmented YouTube ASR captions into complete sentences with prefetch translation and an inline player toggle, plus standard HTML5 <video> <track> support including fullscreen.
-5. Slim Floating Workbench & Wide Settings Center: Draggable webpage floating panel without squeezing page width; click the toolbar icon for the full sidebar-navigated Settings & Model Center.
-
-PRIVACY & PRICE
-All text, settings, glossaries, and history remain in your local browser. Zero cloud text uploads, no sign-up, no ads, no telemetry, MIT open-source and free forever. An optional WeChat tip QR image is placed in Settings > About and does not affect any feature.
-```
 
 **主页网址**：`https://github.com/lqqk7/inktrans`
 
@@ -103,30 +126,32 @@ All text, settings, glossaries, and history remain in your local browser. Zero c
 
 ## 二、隐私权规范
 
-**单一用途说明**
+### 单一用途
+
+下列各项按后台语言选用对应段落。
 
 ```text
-为用户提供完全在本地浏览器中运行的网页、划词、输入框与视频字幕翻译及离线文本朗读功能，无需将任何待翻译文本上传至云端服务器。
+墨译在本机浏览器中翻译网页文字，帮助用户对照阅读原文和译文。用户也可以翻译选中文字、输入内容和已有视频字幕，或朗读选中的文字。
 
-Provides 100% local, in-browser translation (bilingual webpages, text selections, in-place input fields, and video subtitles) and offline text-to-speech without uploading any user text to cloud servers.
+InkTrans translates text in the browser so readers can compare the original and translated text. Users can also translate selections, text fields and existing video captions, or listen to selected text.
 ```
 
-**权限理由**
+### 权限理由
 
 `storage`
 
 ```text
-在用户本地浏览器中保存偏好设置、分场景模型配置、域名规则、自定义术语表和本地翻译历史。
+在浏览器本地保存语言偏好、翻译引擎设置、网站规则、术语表和最近的翻译记录。
 
-Stores user preferences, per-scene model routing, domain rules, custom glossaries, and local translation history in chrome.storage.local.
+Stores language preferences, engine settings, site rules, glossary entries and recent translations in chrome.storage.local.
 ```
 
 `offscreen`
 
 ```text
-在 Manifest V3 后台创建 Offscreen Document，用于在独立的 Web Worker 中运行用户主动启用的本地 WebGPU ONNX 翻译模型及 Kokoro-82M 本地神经语音合成，并通过 Web Audio API 播放离线朗读音频。
+在后台文档中运行翻译和语音合成任务，使用工作线程加载本地模型并播放合成的语音。
 
-Creates an MV3 Offscreen Document to host Dedicated Web Workers for user-enabled local WebGPU ONNX translation models and Kokoro-82M local neural TTS synthesis, and to play synthesized speech via the Web Audio API.
+Hosts translation and speech synthesis in an offscreen document, runs local models in workers and plays the resulting audio.
 ```
 
 `contextMenus`
@@ -148,83 +173,80 @@ Communicates with the currently active tab when the user invokes a keyboard shor
 主机权限 `https://huggingface.co/*`、`https://*.hf.co/*`、`https://hf-mirror.com/*`、`https://*.hf-mirror.com/*`
 
 ```text
-仅在用户主动选择下载开源本地翻译模型（Qwen3 0.6B / HY-MT1.5 1.8B / TranslateGemma 4B）或 Kokoro-82M 语音模型时，从用户自选的模型托管源（Hugging Face 官方源或 HF Mirror 镜像源）拉取静态 ONNX 模型权重与分词器文件并缓存到本地浏览器，解决镜像站跨域响应头限制。绝不发送任何用户文本或个人数据。
+从用户选择的模型源及其文件分发域名下载翻译和朗读所需的模型、分词器、配置及语音文件，供浏览器本地缓存和使用。下载请求不包含待翻译文本。
 
-Used exclusively when the user explicitly chooses to download open-source static ONNX model weights, tokenizers, or voice files from Hugging Face or HF Mirror for local browser caching (required because mirror redirects do not send wildcard CORS headers). No user text or personal data is ever sent.
+Downloads models, tokenizers, configuration and voice files from the selected model host and its delivery domains for local caching and use. Download requests do not include text to translate.
 ```
 
-内容脚本匹配 `http://*/*`、`https://*/*` 及 `https://www.youtube.com/*`
+网页内容脚本 `http://*/*`、`https://*/*`
 
 ```text
-用于在用户浏览任意网页时按用户操作渲染双语对照段落、划词工具胶囊、输入框原地翻译、网页浮窗以及 HTML5/YouTube 视频双语字幕。YouTube 主世界脚本仅被动监听页面已请求的 timedtext 字幕轨，不修改网站账号数据或发送外部请求。
+在用户访问的网页上提供划词工具、翻译浮窗、输入框翻译和字幕显示。根据用户操作或已保存的网站规则读取并翻译网页段落，在原文旁显示译文。
 
-Enables user-triggered bilingual webpage layout, Shadow DOM selection translation pill, in-place input translation, draggable floating workbench, and HTML5/YouTube bilingual subtitles. The MAIN-world script on YouTube passively observes already-fetched timedtext subtitle tracks and never transmits data externally.
+Provides selection tools, a floating panel, text field translation and captions across websites. Reads and translates page text in response to user actions or saved site preferences and displays translations alongside the original text.
 ```
 
-**远程代码**：选择「**否，我没有使用远程代码**」。
-
-如审核员询问 `wasm-unsafe-eval` 或 ONNX 文件加载，可粘贴以下说明：
+播放器脚本 `https://www.youtube.com/*`、`https://m.youtube.com/*`
 
 ```text
-All executable JavaScript and ONNX Runtime WebAssembly binaries (dist/assets/wasm/ort-wasm-simd-threaded.asyncify.mjs and .wasm, plus inline espeak-ng WASM) are bundled directly inside the extension package. The 'wasm-unsafe-eval' CSP directive is used strictly to instantiate these bundled local WebAssembly modules. Downloaded files from Hugging Face / HF Mirror are strictly static non-executable data files (ONNX tensor weights, JSON configs, and binary voice embeddings).
+在页面主环境中读取播放器已请求的字幕响应，提取字幕文字和时间信息以同步显示双语字幕。脚本不额外请求字幕。
+
+Reads caption responses already requested by the player in the page’s main world. Caption text and timing are used to synchronize bilingual subtitles. The script does not issue additional caption requests.
 ```
 
-**数据使用**
+### 远程代码
 
-| 数据类型 | 是否勾选 | 依据 |
-| --- | --- | --- |
-| 网站内容 | 是 | 仅在用户主动触发翻译时，于本机浏览器内存/WebGPU 中读取并翻译当前页面的选中文本、正文段落、输入框内容或视频字幕；除用户主动在浮窗工作台翻译保留本地历史外，不持久保存网页内容，也绝不上传至任何服务器 |
-| 个人身份信息 | 否 | 不收集或存储 |
-| 健康、财务、身份验证、位置、个人通信、网络记录、用户活动 | 否 | 不收集、不追踪、不监控 |
+0.4.0 的脚本和 WebAssembly 运行时随包分发。后台远程代码项填写「否」。如需解释运行时和模型文件的区别，可使用以下说明。
 
-三项合规认证均可勾选：
-- 不向第三方出售或传输用户数据（核准用途除外）。
-- 不将用户数据用于与单一用途无关的目的。
-- 不将用户数据用于判断信用或放贷。
+```text
+InkTrans bundles its JavaScript and WebAssembly runtime with the extension. The wasm-unsafe-eval directive allows the packaged WebAssembly modules to run locally. Optional downloads provide model weights, tokenizer data, configuration files and voice data. InkTrans does not fetch JavaScript or WebAssembly from the model hosts.
+```
 
-**隐私政策网址**：`https://github.com/lqqk7/inktrans/blob/main/PRIVACY.md`
+### 数据使用核对
 
----
+| 项目 | 实际处理方式 |
+| --- | --- |
+| 网站内容 | 在本机处理网页段落、选区、输入文字和可读取的字幕。自动翻译也可由已保存的网站规则触发。 |
+| 翻译历史 | 划词、输入框和浮窗翻译可保存原文与译文，最近记录去重后最多保留 200 条。整页翻译和字幕不写入此历史。用户可从浮窗清空历史。 |
+| 本地配置 | 语言偏好、网站规则、术语表和模型设置保存在浏览器本地。下载的模型文件可在设置中删除。 |
+| 朗读 | 可选本地英语语音模型。系统朗读调用浏览器语音接口，未强制限定离线音色。 |
+| 账号与统计 | 使用扩展无需登录。扩展不含广告或行为分析功能，赞赏为自愿操作。 |
+
+按后台数据类型定义核对上述行为，尤其要区分本地翻译、保存历史与系统朗读。提交前确认隐私政策与实际处理方式一致，并逐项确认数据销售或转移、用途限制和信用评估相关声明。
+
+**隐私政策网址**　`https://github.com/lqqk7/inktrans/blob/main/PRIVACY.md`
 
 ## 三、分发
 
-- **付款**：免费，不含应用内购买。
-- **公开范围**：公开（提交审核时取消勾选“审核通过后自动发布”）。
-- **地区**：所有地区。
-- **欧盟经营者声明**：按开发者个人实际情况自行申报（如实选择非经营者/经营者）。
-
----
+沿用免费、公开、所有地区的分发计划。无应用内购买。经营者身份按开发者实际情况申报。重新提交前核对后台现有选项，确认是否保留手动发布。
 
 ## 四、审核测试说明
 
-```text
-1. Open any English webpage (for example https://example.com or a GitHub README) in Chrome 138+.
-2. Click the right-edge floating dock icon (or press Alt+Shift+T) to toggle bilingual page translation; click again to restore the original DOM cleanly.
-3. Select any English sentence on the page: a Shadow DOM pill bar appears with quick translate, local LLM refine, read-aloud, copy, and more options.
-4. Click into any text box or textarea, type a short sentence, and press Alt+E (or triple-space) to translate in-place.
-5. Click the InkTrans extension icon in the Chrome toolbar to open the full Settings & Model Center tab:
-   - Default engine uses Chrome's built-in Translator API with zero downloads.
-   - Optional local WebGPU models (Qwen3 0.6B / Hunyuan 1.8B / TranslateGemma 4B) and Kokoro-82M neural TTS can be downloaded on demand from Hugging Face and managed via Enable (resident) / Unload (free memory, keep cache) / Delete (remove cached files).
-6. On YouTube or any HTML5 <video> with captions, bilingual subtitles display automatically and can be toggled from the player bar or Settings.
-
-No account login, no backend server, and no paid features are required.
-```
-
-如后台提示超出字数，改用短版：
+### 英文完整版
 
 ```text
-1. Open any webpage in Chrome 138+ and press Alt+Shift+T (or click the right-edge dock) to toggle bilingual translation.
-2. Select text to open the Shadow DOM translation pill; press Alt+E inside an input box to translate in-place.
-3. Click the toolbar icon to open the Settings & Model Center (default uses Chrome Built-in Translator API; optional WebGPU models and Kokoro-82M TTS download on demand from Hugging Face).
-No account, no backend, and no paid features.
+Use desktop Chrome 138 or later with the built-in translator available. No account, payment or optional WebGPU model is required. Chrome may prompt you to download a language pack. Allow the download to finish before testing.
+
+1. Open https://example.com/ with the default target language set to Chinese. Use the InkTrans page translation control on the right edge or press Alt+Shift+T. Check that translated text appears next to the original. Toggle again to restore the page.
+2. Select an English sentence and choose quick translation. A card should show the translation.
+3. Open the floating panel with Alt+Shift+I. Translate a short sentence and open History (历史) to check the saved entry. Use Clear history (清空历史) to remove the records.
+4. On an English webpage with a regular editable text area, enter 今天是星期几？ and press Alt+E or tap the space bar three times. With automatic target selection enabled, the text should change to English. Do not submit the form.
+5. On a video with accessible English captions, enable captions and bilingual subtitles. Check that both languages appear during playback.
+6. Click the extension icon in the Chrome toolbar to open Settings. Optional translation and voice models can be downloaded and managed there.
 ```
 
----
+### 英文短版
 
-## 五、审核通过后收尾清单
+```text
+Use desktop Chrome 138+ with built-in translation available. Allow any requested language pack download. Open https://example.com/ with Chinese as the target. Press Alt+Shift+T to show bilingual text and again to restore the page. Select a sentence for quick translation. Press Alt+Shift+I to open the floating panel. The toolbar icon opens Settings. No login, payment or optional model is required.
+```
 
-| 事项 | 状态 | 说明 |
+## 五、发布记录与后续事项
+
+| 事项 | 状态 | 核对内容 |
 | --- | --- | --- |
-| 公开仓库与 GitHub Release | 待确认 | `https://github.com/lqqk7/inktrans` + `v0.4.0` Release 附 `inktrans-0.4.0.zip` 与 SHA-256 |
-| Chrome 商店首次提交审核 | 待突突后台上传 | 上传 `release/inktrans-0.4.0.zip` 与 `store/` 图件，取消勾选自动发布 |
-| 审核通过后补入商店链接 | 待审核通过 | 将商店 URL 与 `Chrome Web Store` 徽章补入 `README.md`、`README.en.md` 与 Release 说明 |
+| [GitHub v0.4.0](https://github.com/lqqk7/inktrans/releases/tag/v0.4.0) | 已发布 | 安装包 `release/inktrans-0.4.0.zip` |
+| Chrome 商店首次提审 | 已拒审 | Yellow Argon，涉及简体中文和英文详细说明 |
+| 再次提审 | 已通过 | 中英文商品页均可公开访问 |
+| 商店公开发布 | 已上架 | [Chrome 应用商店](https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb) · 0.4.0 |
+| 安装入口 | 已更新 | 中英文 README 已添加商店徽章和安装链接，[v0.4.0 发布说明](https://github.com/lqqk7/inktrans/releases/tag/v0.4.0) 已同步提供商店及手动安装方式 |

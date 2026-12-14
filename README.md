@@ -5,6 +5,7 @@
 <h1>墨译 InkTrans</h1>
 
 <p>
+  <a href="https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb"><img src="https://img.shields.io/badge/Chrome_Web_Store-4285F4?logo=googlechrome&logoColor=white" alt="从 Chrome 应用商店安装墨译"></a>
   <img src="https://img.shields.io/github/manifest-json/v/lqqk7/inktrans?filename=public/manifest.json&label=version&color=059669" alt="version">
   <a href="https://github.com/lqqk7/inktrans/releases"><img src="https://img.shields.io/github/downloads/lqqk7/inktrans/total?color=10B981" alt="downloads"></a>
   <img src="https://img.shields.io/badge/Chrome-138%2B-059669?logo=googlechrome&logoColor=white" alt="Chrome 138+">
@@ -25,7 +26,7 @@
 
 ## 安装
 
-> Chrome 应用商店版本正在准备上架，审核通过后会在此补充商店安装链接。
+**[从 Chrome 应用商店安装墨译](https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb)**
 
 ### 手动安装
 
