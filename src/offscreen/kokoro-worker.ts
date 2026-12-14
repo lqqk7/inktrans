@@ -1,4 +1,5 @@
 import {
+  AutoConfig,
   AutoTokenizer,
   env,
   StyleTextToSpeech2Model,
@@ -255,9 +256,16 @@ async function ensureKokoroReady(mirror: ModelMirrorId, voice: string): Promise<
         }
       };
 
+      // Kokoro's config omits the architecture used for download progress tracking.
+      const config = await AutoConfig.from_pretrained(KOKORO_MODEL_ID);
+      if (config.model_type === 'style_text_to_speech_2' && !('architectures' in config)) {
+        Object.assign(config, { architectures: ['StyleTextToSpeech2Model'] });
+      }
+
       // Use q8 on WASM for reliable zero-NaN neural vocoder audio across all GPUs/CPUs
       const [loadedModel, loadedTok] = await Promise.all([
         StyleTextToSpeech2Model.from_pretrained(KOKORO_MODEL_ID, {
+          config,
           dtype: 'q8',
           device: 'wasm',
           progress_callback,

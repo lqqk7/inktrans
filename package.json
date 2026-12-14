@@ -1,6 +1,6 @@
 {
   "name": "inktrans",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "description": "墨译 (InkTrans) — 免费开源的纯本地双引擎 Chrome 翻译扩展（Chrome 原生 Translator + 浏览器内 WebGPU 混元 HY-MT 1.8B）",
   "license": "MIT",
