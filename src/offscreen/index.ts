@@ -35,7 +35,21 @@ const pendingKokoroCalls = new Map<string, PendingCall>();
 
 let audioCtx: AudioContext | null = null;
 let activeAudioSource: AudioBufferSourceNode | null = null;
+// 当前播放结束（或被停止）时的回调，KOKORO_SPEAK 据此在播完后才响应
+let settleActivePlayback: ((stopped: boolean) => void) | null = null;
 let speakGeneration = 0;
+
+// 排队前或发往 worker 前就被取消的请求
+const recentlyAborted = new Set<string>();
+const MAX_RECENTLY_ABORTED = 256;
+
+function rememberAborted(requestId: string) {
+  recentlyAborted.add(requestId);
+  if (recentlyAborted.size > MAX_RECENTLY_ABORTED) {
+    const oldest = recentlyAborted.values().next().value;
+    if (oldest !== undefined) recentlyAborted.delete(oldest);
+  }
+}
 
 interface QueueTask {
   requestId: string;
@@ -107,11 +121,12 @@ function broadcastKokoroStatus(patch?: Partial<KokoroStatus>) {
 function ensureWorker(): Worker {
   if (worker) return worker;
 
-  worker = new Worker(chrome.runtime.getURL('offscreen-worker.js'), {
+  const w = new Worker(chrome.runtime.getURL('offscreen-worker.js'), {
     type: 'module',
   });
+  worker = w;
 
-  worker.addEventListener('message', (event: MessageEvent) => {
+  const onMessage = (event: MessageEvent) => {
     const msg = event.data;
     if (!msg) return;
 
@@ -152,33 +167,42 @@ function ensureWorker(): Worker {
         }
       }
     }
-  });
+  };
 
-  worker.addEventListener('error', (err) => {
+  // 崩溃后终止旧 worker，释放显存并断开其状态推送，挂起调用全部失败
+  const onError = (err: ErrorEvent) => {
+    w.removeEventListener('message', onMessage);
+    w.removeEventListener('error', onError);
+    w.terminate();
+    if (worker === w) worker = null;
     const message = err.message || 'WebGPU Worker crashed';
     for (const [id, entry] of pendingCalls.entries()) {
-      entry.reject(new Error(message));
       pendingCalls.delete(id);
+      entry.reject(new Error(message));
     }
-    worker = null;
-  });
+    latestAllModels = { ...latestAllModels, loadedModelIds: [] };
+  };
 
-  worker.postMessage({
+  w.addEventListener('message', onMessage);
+  w.addEventListener('error', onError);
+
+  w.postMessage({
     type: 'INIT_ENV',
     wasmBaseUrl: chrome.runtime.getURL('assets/wasm/'),
   });
 
-  return worker;
+  return w;
 }
 
 function ensureKokoroWorker(): Worker {
   if (kokoroWorker) return kokoroWorker;
 
-  kokoroWorker = new Worker(chrome.runtime.getURL('kokoro-worker.js'), {
+  const w = new Worker(chrome.runtime.getURL('kokoro-worker.js'), {
     type: 'module',
   });
+  kokoroWorker = w;
 
-  kokoroWorker.addEventListener('message', (event: MessageEvent) => {
+  const onMessage = (event: MessageEvent) => {
     const msg = event.data;
     if (!msg) return;
 
@@ -202,23 +226,30 @@ function ensureKokoroWorker(): Worker {
         }
       }
     }
-  });
+  };
 
-  kokoroWorker.addEventListener('error', (err) => {
+  // 崩溃后终止旧 worker，挂起调用全部失败
+  const onError = (err: ErrorEvent) => {
+    w.removeEventListener('message', onMessage);
+    w.removeEventListener('error', onError);
+    w.terminate();
+    if (kokoroWorker === w) kokoroWorker = null;
     const message = err.message || 'Kokoro Worker crashed';
     for (const [id, entry] of pendingKokoroCalls.entries()) {
-      entry.reject(new Error(message));
       pendingKokoroCalls.delete(id);
+      entry.reject(new Error(message));
     }
-    kokoroWorker = null;
-  });
+  };
 
-  kokoroWorker.postMessage({
+  w.addEventListener('message', onMessage);
+  w.addEventListener('error', onError);
+
+  w.postMessage({
     type: 'INIT_ENV',
     wasmBaseUrl: chrome.runtime.getURL('assets/wasm/'),
   });
 
-  return kokoroWorker;
+  return w;
 }
 
 function callWorker<T>(payload: Record<string, unknown>): Promise<T> {
@@ -247,6 +278,9 @@ function callKokoroWorker<T>(payload: Record<string, unknown>): Promise<T> {
 
 function stopKokoroPlayback() {
   speakGeneration += 1;
+  const settle = settleActivePlayback;
+  settleActivePlayback = null;
+  settle?.(true);
   if (activeAudioSource) {
     try {
       activeAudioSource.onended = null;
@@ -262,10 +296,15 @@ function stopKokoroPlayback() {
   }
 }
 
-async function playKokoroPcm(pcmBuffer: ArrayBuffer, sampleRate: number, gen: number): Promise<void> {
-  if (gen !== speakGeneration) return;
+/** 播放结束后才 resolve；被停止或被新朗读取代时 resolve 为 true。 */
+async function playKokoroPcm(
+  pcmBuffer: ArrayBuffer,
+  sampleRate: number,
+  gen: number,
+): Promise<{ stopped: boolean }> {
+  if (gen !== speakGeneration) return { stopped: true };
   const floatData = new Float32Array(pcmBuffer);
-  if (floatData.length === 0) return;
+  if (floatData.length === 0) return { stopped: false };
 
   if (!audioCtx || audioCtx.state === 'closed') {
     audioCtx = new AudioContext({ sampleRate });
@@ -273,6 +312,7 @@ async function playKokoroPcm(pcmBuffer: ArrayBuffer, sampleRate: number, gen: nu
   if (audioCtx.state === 'suspended') {
     await audioCtx.resume();
   }
+  if (gen !== speakGeneration) return { stopped: true };
 
   const audioBuffer = audioCtx.createBuffer(1, floatData.length, sampleRate);
   audioBuffer.copyToChannel(floatData, 0);
@@ -283,13 +323,21 @@ async function playKokoroPcm(pcmBuffer: ArrayBuffer, sampleRate: number, gen: nu
   activeAudioSource = source;
   broadcastKokoroStatus({ speaking: true });
 
-  source.onended = () => {
-    if (activeAudioSource === source) {
-      activeAudioSource = null;
-      broadcastKokoroStatus({ speaking: false });
-    }
-  };
-  source.start();
+  return new Promise<{ stopped: boolean }>((resolve) => {
+    const settle = (stopped: boolean) => {
+      if (settleActivePlayback === settle) settleActivePlayback = null;
+      resolve({ stopped });
+    };
+    settleActivePlayback = settle;
+    source.onended = () => {
+      if (activeAudioSource === source) {
+        activeAudioSource = null;
+        broadcastKokoroStatus({ speaking: false });
+      }
+      settle(false);
+    };
+    source.start();
+  });
 }
 
 function resetIdleUnloadTimer(minutes: number) {
@@ -359,7 +407,10 @@ function cancelQueuedRequest(requestId: string) {
   if (idx !== -1) {
     const [removed] = gpuQueue.splice(idx, 1);
     removed.reject(new Error('翻译请求已取消'));
+    return;
   }
+  // 可能尚未入队（语言检测中）或已在 worker 中加载/推理
+  rememberAborted(requestId);
   if (worker) {
     worker.postMessage({ type: 'ABORT', requestId });
   }
@@ -369,6 +420,7 @@ async function handleTranslate(
   msg: Extract<RuntimeMessage, { type: 'OFFSCREEN_TRANSLATE' }>,
 ): Promise<TranslateResult> {
   const { payload } = msg;
+  // STREAM_DONE 由后台在拿到响应后推送，这里只推送 CHUNK
   const { text, sourceLang, targetLang, engine, stream, requestId, scene } = payload;
 
   if (shouldSkipTranslation(text)) {
@@ -382,9 +434,6 @@ async function handleTranslate(
       engine,
       durationMs: 0,
     };
-    if (stream) {
-      chrome.runtime.sendMessage({ type: 'OFFSCREEN_STREAM_DONE', requestId, result }).catch(() => {});
-    }
     return result;
   }
 
@@ -415,9 +464,6 @@ async function handleTranslate(
       engine: 'chrome',
       durationMs: res.durationMs,
     };
-    if (stream) {
-      chrome.runtime.sendMessage({ type: 'OFFSCREEN_STREAM_DONE', requestId, result }).catch(() => {});
-    }
     return result;
   }
 
@@ -435,20 +481,23 @@ async function handleTranslate(
       engine: localModelId,
       durationMs: 0,
     };
-    if (stream) {
-      chrome.runtime.sendMessage({ type: 'OFFSCREEN_STREAM_DONE', requestId, result }).catch(() => {});
-    }
     return result;
   }
 
   const priority = scene === 'page' ? 1 : scene === 'subtitle' ? 6 : 10;
   resetIdleUnloadTimer(payload.autoUnloadMinutes);
 
+  // 语言检测期间已被取消
+  if (recentlyAborted.delete(requestId)) {
+    throw new Error('翻译请求已取消');
+  }
+
   const workerResult = await enqueueGpuTask<{
     translatedText: string;
     durationMs: number;
     tokensGenerated?: number;
     tokensPerSec?: number;
+    aborted?: boolean;
   }>(requestId, priority, () =>
     callWorker({
       type: 'TRANSLATE',
@@ -473,16 +522,21 @@ async function handleTranslate(
     durationMs: workerResult.durationMs,
     tokensGenerated: workerResult.tokensGenerated,
     tokensPerSec: workerResult.tokensPerSec,
+    aborted: workerResult.aborted,
   };
-
-  if (stream) {
-    chrome.runtime.sendMessage({ type: 'OFFSCREEN_STREAM_DONE', requestId, result }).catch(() => {});
-  }
   return result;
 }
 
-chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
-  if (!('target' in message) || message.target !== 'offscreen') {
+chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendResponse) => {
+  if (!message || typeof message !== 'object' || !('target' in message) || message.target !== 'offscreen') {
+    return false;
+  }
+  // 只接受本扩展后台发来的消息：拒绝任何来自标签页（内容脚本、嵌入页面）的请求
+  if (
+    sender.id !== chrome.runtime.id ||
+    sender.tab ||
+    (sender.url && !sender.url.startsWith('chrome-extension://'))
+  ) {
     return false;
   }
 
@@ -517,6 +571,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             mirror: message.mirror,
             modelDtype: message.modelDtype,
             maxResidentModels: message.maxResidentModels,
+            onlyIfCached: message.onlyIfCached,
           });
           latestAllModels = all;
           resetIdleUnloadTimer(message.autoUnloadMinutes);
@@ -558,6 +613,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             type: 'PREPARE',
             mirror: message.mirror,
             voice: message.voice,
+            onlyIfCached: message.onlyIfCached,
           });
           latestKokoroStatus = { ...status, speaking: latestKokoroStatus.speaking };
           sendResponse({ ok: true, data: latestKokoroStatus });
@@ -578,13 +634,15 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
             voice: message.voice,
             speed: message.speed,
           });
-          await playKokoroPcm(synth.pcm, synth.sampleRate, gen);
+          // 播放结束或被停止后才响应，调用方据此复位“播放中”状态
+          const { stopped } = await playKokoroPcm(synth.pcm, synth.sampleRate, gen);
           sendResponse({
             ok: true,
             data: {
               durationMs: synth.durationMs,
               audioSec: synth.audioSec,
               sampleRate: synth.sampleRate,
+              stopped,
             },
           });
           break;

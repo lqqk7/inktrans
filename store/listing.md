@@ -250,3 +250,4 @@ Use desktop Chrome 138+ with built-in translation available. Allow any requested
 | 再次提审 | 已通过 | 中英文商品页均可公开访问 |
 | 商店公开发布 | 已上架 | [Chrome 应用商店](https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb) · 0.4.0 |
 | 安装入口 | 已更新 | 中英文 README 已添加商店徽章和安装链接，[v0.4.0 发布说明](https://github.com/lqqk7/inktrans/releases/tag/v0.4.0) 已同步提供商店及手动安装方式 |
+| 0.4.3 更新 | 待提审 | 缺陷与安全修复、界面中英双语；移除未使用的 `activeTab` 权限，工作台资源启用 `use_dynamic_url`；隐私说明补充 Kokoro 首次朗读下载与系统朗读仅用本机音色 |

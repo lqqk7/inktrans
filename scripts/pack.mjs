@@ -9,6 +9,9 @@ const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 const RELEASE = path.join(ROOT, 'release');
 
+// 打包前先构建，避免把过期的 dist 打进发布包
+execFileSync(process.execPath, [path.join(__dirname, 'build.mjs')], { cwd: ROOT, stdio: 'inherit' });
+
 const manifest = JSON.parse(fs.readFileSync(path.join(DIST, 'manifest.json'), 'utf8'));
 const version = manifest.version;
 fs.mkdirSync(RELEASE, { recursive: true });

@@ -12,48 +12,49 @@
       <div class="brand">
         <img class="brand-icon" src="./assets/icons/icon32.png" alt="InkTrans" />
         <div class="brand-text">
-          <div class="brand-name">墨译 <span class="brand-en">INKTRANS</span></div>
+          <div class="brand-name" data-i18n-html="brand.nameHtml">墨译 <span class="brand-en">INKTRANS</span></div>
         </div>
       </div>
       <div class="top-actions">
-        <button id="btn-toggle-page" class="btn-primary-sm" title="翻译或还原当前网页 (Alt+Shift+T)">翻译本页</button>
-        <button id="btn-open-options-top" class="btn-outline-sm" title="打开设置与模型中心">设置</button>
+        <button id="btn-toggle-page" class="btn-primary-sm" data-i18n-title="top.togglePageTitle" title="翻译或还原当前网页 (Alt+Shift+T)">翻译本页</button>
+        <button id="btn-open-options-top" class="btn-outline-sm" data-i18n="top.settings" data-i18n-title="top.settingsTitle" title="打开设置与模型中心">设置</button>
       </div>
     </header>
 
     <div class="engine-strip">
-      <label class="strip-label" for="sel-workbench-engine">翻译模型</label>
+      <label class="strip-label" for="sel-workbench-engine" data-i18n="engine.label">翻译模型</label>
       <select id="sel-workbench-engine" class="strip-select"></select>
-      <button id="btn-manage-models" class="btn-link-sm" title="管理多模型与本地语音">管理模型</button>
+      <button id="btn-manage-models" class="btn-link-sm" data-i18n="engine.manage" data-i18n-title="engine.manageTitle" title="管理多模型与本地语音">管理模型</button>
     </div>
 
     <nav class="tabs" role="tablist">
-      <button class="tab active" data-tab="translate">译文工作台</button>
-      <button class="tab" data-tab="quick">本页快捷</button>
-      <button class="tab" data-tab="history">历史</button>
+      <button class="tab active" data-tab="translate" data-i18n="tab.translate">译文工作台</button>
+      <button class="tab" data-tab="quick" data-i18n="tab.quick">本页快捷</button>
+      <button class="tab" data-tab="history" data-i18n="tab.history">历史</button>
     </nav>
 
     <main class="panels">
       <!-- Tab 1: Fast Translation Workbench -->
       <section class="panel active" data-panel="translate">
         <div class="lang-bar">
-          <select id="sel-source-lang" aria-label="源语言"></select>
-          <button id="btn-swap-lang" class="btn-icon" title="交换语言">⇄</button>
-          <select id="sel-target-lang" aria-label="目标语言"></select>
+          <select id="sel-source-lang" data-i18n-aria="lang.source" aria-label="源语言"></select>
+          <button id="btn-swap-lang" class="btn-icon" data-i18n-title="lang.swap" data-i18n-aria="lang.swap" title="交换语言" aria-label="交换语言">⇄</button>
+          <select id="sel-target-lang" data-i18n-aria="lang.target" aria-label="目标语言"></select>
         </div>
 
         <div class="io-card">
           <textarea
             id="input-source"
             rows="4"
+            data-i18n-placeholder="input.placeholder"
             placeholder="粘贴或输入要翻译的文本（⌘/Ctrl + Enter 立即翻译）..."
           ></textarea>
           <div class="io-footer">
             <span id="char-count" class="muted">0 字</span>
             <div class="io-actions">
-              <button id="btn-clear-input" class="btn-ghost-sm">清空</button>
-              <button id="btn-translate" class="btn-ink">翻译</button>
-              <button id="btn-abort" class="btn-danger-sm hidden">停止</button>
+              <button id="btn-clear-input" class="btn-ghost-sm" data-i18n="input.clear">清空</button>
+              <button id="btn-translate" class="btn-ink" data-i18n="input.translate">翻译</button>
+              <button id="btn-abort" class="btn-danger-sm hidden" data-i18n="input.stop">停止</button>
             </div>
           </div>
         </div>
@@ -61,7 +62,7 @@
         <div class="output-card">
           <div class="output-header">
             <span id="output-meta" class="muted">等待输入</span>
-            <button id="btn-copy-output" class="btn-ghost-sm" disabled>复制</button>
+            <button id="btn-copy-output" class="btn-ghost-sm" data-i18n="output.copy" disabled>复制</button>
           </div>
           <div id="output-text" class="output-body empty">译文将在此显示</div>
         </div>
@@ -69,10 +70,10 @@
         <div class="card compact-card">
           <div class="card-row">
             <div>
-              <div class="card-title">多模型实测对比</div>
-              <div class="muted small">同一段英文对比 Chrome 原生与已启用本地模型</div>
+              <div class="card-title" data-i18n="bench.title">多模型实测对比</div>
+              <div class="muted small" data-i18n="bench.desc">同一段英文对比 Chrome 原生与已启用本地模型</div>
             </div>
-            <button id="btn-run-bench" class="btn-outline-sm">运行对比</button>
+            <button id="btn-run-bench" class="btn-outline-sm" data-i18n="bench.run">运行对比</button>
           </div>
           <div id="bench-results" class="bench-results hidden"></div>
         </div>
@@ -81,46 +82,46 @@
       <!-- Tab 2: Quick Page Controls -->
       <section class="panel" data-panel="quick">
         <div class="card">
-          <div class="card-title">当前网站规则</div>
+          <div class="card-title" data-i18n="quick.siteRule">当前网站规则</div>
           <div class="muted small" id="current-domain-label" style="margin-top: 4px;">检测当前网站...</div>
           <div class="btn-row" style="margin-top: 10px;">
-            <button id="btn-domain-always" class="btn-outline-sm">始终自动翻译</button>
-            <button id="btn-domain-never" class="btn-outline-sm">永不自动</button>
-            <button id="btn-domain-reset" class="btn-ghost-sm">恢复默认</button>
+            <button id="btn-domain-always" class="btn-outline-sm" data-i18n="quick.always">始终自动翻译</button>
+            <button id="btn-domain-never" class="btn-outline-sm" data-i18n="quick.never">永不自动</button>
+            <button id="btn-domain-reset" class="btn-ghost-sm" data-i18n="quick.reset">恢复默认</button>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-title">快捷开关</div>
+          <div class="card-title" data-i18n="quick.toggles">快捷开关</div>
           <div class="field-row">
-            <label for="sel-bilingual-style">双语样式</label>
+            <label for="sel-bilingual-style" data-i18n="quick.bilingualStyle">双语样式</label>
             <select id="sel-bilingual-style">
-              <option value="subtle">柔和墨韵（左竖线）</option>
-              <option value="underline">虚线下划线</option>
-              <option value="card">纸感浅底卡片</option>
-              <option value="replace">译文优先</option>
+              <option value="subtle" data-i18n="quick.style.subtle">柔和墨韵（左竖线）</option>
+              <option value="underline" data-i18n="quick.style.underline">虚线下划线</option>
+              <option value="card" data-i18n="quick.style.card">纸感浅底卡片</option>
+              <option value="replace" data-i18n="quick.style.replace">译文优先</option>
             </select>
           </div>
           <label class="toggle-row">
-            <span><strong>视频双语字幕</strong><small>YouTube &amp; 通用 HTML5 视频</small></span>
+            <span><strong data-i18n="quick.subtitle">视频双语字幕</strong><small data-i18n="quick.subtitleDesc">YouTube &amp; 通用 HTML5 视频</small></span>
             <input id="chk-subtitle-enabled" type="checkbox" />
           </label>
           <label class="toggle-row">
-            <span><strong>悬停单段快翻</strong><small>悬停段落轻按 Option/Alt</small></span>
+            <span><strong data-i18n="quick.hover">悬停单段快翻</strong><small data-i18n="quick.hoverDesc">悬停段落轻按 Option/Alt</small></span>
             <input id="chk-hover-translate" type="checkbox" />
           </label>
           <label class="toggle-row">
-            <span><strong>划词多工具胶囊</strong><small>选中文本弹出快捷菜单条</small></span>
+            <span><strong data-i18n="quick.selection">划词多工具胶囊</strong><small data-i18n="quick.selectionDesc">选中文本弹出快捷菜单条</small></span>
             <input id="chk-selection" type="checkbox" />
           </label>
         </div>
 
         <div class="card">
-          <div class="card-title">更多配置与多模型管理</div>
-          <div class="muted small" style="margin: 4px 0 10px;">在宽屏设置中心管理 Qwen3 / 混元 / TranslateGemma 多模型并行启用、Kokoro 神经语音与分场景编排。</div>
+          <div class="card-title" data-i18n="quick.more">更多配置与多模型管理</div>
+          <div class="muted small" style="margin: 4px 0 10px;" data-i18n="quick.moreDesc">在宽屏设置中心管理 Qwen3 / 混元 / TranslateGemma 多模型并行启用、Kokoro 神经语音与分场景编排。</div>
           <div class="btn-row">
-            <button id="btn-open-options-models" class="btn-ink">模型与语音库</button>
-            <button id="btn-open-options-scenes" class="btn-outline">场景引擎编排</button>
+            <button id="btn-open-options-models" class="btn-ink" data-i18n="quick.openModels">模型与语音库</button>
+            <button id="btn-open-options-scenes" class="btn-outline" data-i18n="quick.openScenes">场景引擎编排</button>
           </div>
         </div>
       </section>
@@ -129,7 +130,7 @@
       <section class="panel" data-panel="history">
         <div class="panel-toolbar">
           <span id="history-count" class="muted small">共 0 条本地记录</span>
-          <button id="btn-clear-history" class="btn-ghost-danger">清空历史</button>
+          <button id="btn-clear-history" class="btn-ghost-danger" data-i18n="history.clear">清空历史</button>
         </div>
         <div id="history-list" class="list-box"></div>
       </section>

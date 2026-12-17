@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import {
   getLanguageDef,
   heuristicDetectLanguage,
@@ -31,7 +31,7 @@ import {
   resolveEngineForScene,
   resolveInputTargetLanguage,
 } from '../src/shared/rules.js';
-import { DEFAULT_SETTINGS, mergeSettings } from '../src/shared/storage.js';
+import { DEFAULT_SETTINGS, mergeSettings, upsertGlossaryEntry } from '../src/shared/storage.js';
 import {
   findActiveCueIndex,
   mergeSubtitleCues,
@@ -61,6 +61,25 @@ describe('languages helpers', () => {
     assert.equal(isChineseCode('zh-HK'), true);
     assert.equal(isChineseCode('zh'), true);
     assert.equal(isChineseCode('en'), false);
+  });
+
+  it('recognizes Traditional Chinese by BCP-47 script/region subtags', () => {
+    assert.equal(normalizeLangCode('zh-Hant-TW'), 'zh-Hant');
+    assert.equal(normalizeLangCode('zh-MO'), 'zh-Hant');
+    assert.equal(normalizeLangCode('zh_TW'), 'zh-Hant');
+    assert.equal(normalizeLangCode('zh-Hant'), 'zh-Hant');
+    assert.equal(normalizeLangCode('zh-Hans-HK'), 'zh');
+    assert.equal(normalizeLangCode('zh-Hans'), 'zh');
+    assert.equal(normalizeLangCode('zh-SG'), 'zh');
+  });
+
+  it('rejects non BCP-47 language codes so they never reach HTML', () => {
+    assert.equal(normalizeLangCode('<img src=x onerror=alert(1)>'), 'auto');
+    assert.equal(normalizeLangCode('en"><b>'), 'auto');
+    assert.equal(normalizeLangCode('sv-SE'), 'sv');
+    const def = getLanguageDef('<script>alert(1)</script>');
+    assert.equal(def.nameZh, 'auto');
+    assert.doesNotMatch(getLanguageDef('x-<b>').nameZh, /[<>"'&]/);
   });
 
   it('detects common languages heuristically', () => {
@@ -286,7 +305,7 @@ describe('rules engine (per-scene multi-model, domains, curated sites, input aut
   });
 
   it('enforces domain rule priority: never > always > default', () => {
-    assert.equal(normalizeDomain('https://www.GitHub.com/foo/bar'), 'github.com');
+    assert.equal(normalizeDomain('https://www.GitHub.com/foo/bar'), 'www.github.com');
     assert.equal(domainMatchesPattern('sub.github.com', 'github.com'), true);
     assert.equal(domainMatchesPattern('notgithub.com', 'github.com'), false);
 
@@ -298,6 +317,50 @@ describe('rules engine (per-scene multi-model, domains, curated sites, input aut
     assert.equal(resolveDomainPolicy('github.com', settings), 'always');
     assert.equal(resolveDomainPolicy('gist.github.com', settings), 'never');
     assert.equal(resolveDomainPolicy('example.org', settings), 'default');
+  });
+
+  it('normalizes domain rules via URL parsing (port, query, trailing dot, IDN, wildcard)', () => {
+    assert.equal(normalizeDomain('example.com:8080'), 'example.com');
+    assert.equal(normalizeDomain('https://Example.com:443/path?q=1#x'), 'example.com');
+    assert.equal(normalizeDomain('example.com?ref=1'), 'example.com');
+    assert.equal(normalizeDomain('example.com.'), 'example.com');
+    assert.equal(normalizeDomain('例子.中国'), 'xn--fsqu00a.xn--fiqs8s');
+    assert.equal(normalizeDomain('*.Example.com'), '*.example.com');
+    assert.equal(normalizeDomain('localhost:3000'), 'localhost');
+    assert.equal(normalizeDomain('not a domain'), '');
+    assert.equal(normalizeDomain('a..b'), '');
+    assert.equal(normalizeDomain('*.'), '');
+    assert.equal(normalizeDomain('   '), '');
+  });
+
+  it('matches domain rules without www sibling false positives', () => {
+    // 规则 example.com 覆盖自身与子域
+    assert.equal(domainMatchesPattern('mail.example.com', 'example.com'), true);
+    assert.equal(domainMatchesPattern('example.com', 'example.com:8080'), true);
+    assert.equal(domainMatchesPattern('example.com.', 'example.com'), true);
+    // www 规则不再误伤兄弟子域，但兼容匹配裸域
+    assert.equal(domainMatchesPattern('mail.example.com', 'www.example.com'), false);
+    assert.equal(domainMatchesPattern('www.example.com', 'www.example.com'), true);
+    assert.equal(domainMatchesPattern('example.com', 'www.example.com'), true);
+    // 通配只匹配子域
+    assert.equal(domainMatchesPattern('a.b.example.com', '*.example.com'), true);
+    assert.equal(domainMatchesPattern('example.com', '*.example.com'), false);
+    assert.equal(domainMatchesPattern('badexample.com', '*.example.com'), false);
+    // IDN 规则与浏览器 punycode 主机名一致
+    assert.equal(domainMatchesPattern('xn--fsqu00a.xn--fiqs8s', '例子.中国'), true);
+    assert.equal(domainMatchesPattern('www.xn--fsqu00a.xn--fiqs8s', '例子.中国'), true);
+    // 无法解析的规则不命中任何站点
+    assert.equal(domainMatchesPattern('example.com', 'not a domain'), false);
+
+    const settings = {
+      alwaysTranslateDomains: ['*.example.com'],
+      neverTranslateDomains: ['www.example.org'],
+      disabledDomains: [],
+    };
+    assert.equal(resolveDomainPolicy('docs.example.com', settings), 'always');
+    assert.equal(resolveDomainPolicy('example.com', settings), 'default');
+    assert.equal(resolveDomainPolicy('mail.example.org', settings), 'default');
+    assert.equal(resolveDomainPolicy('example.org', settings), 'never');
   });
 
   it('matches curated high-traffic site rules accurately', () => {
@@ -358,23 +421,187 @@ describe('rules engine (per-scene multi-model, domains, curated sites, input aut
     assert.deepEqual(enabled2.enabledLocalModels.sort(), ['hy-mt-1.8b', 'qwen3-0.6b']);
     assert.equal(enabled2.maxResidentModels, 2);
 
-    // Unloading/deleting hy-mt-1.8b falls back global & scene routes to remaining model (qwen3-0.6b)
+    // 卸载 hy-mt-1.8b：剩余模型已缓存时，全局与场景路由回退到它
     const afterUnloadOne = mergeSettings({
       ...enabled2,
-      ...disableLocalModelInSettings(enabled2, 'hy-mt-1.8b'),
+      ...disableLocalModelInSettings(enabled2, 'hy-mt-1.8b', ['hy-mt-1.8b', 'qwen3-0.6b']),
     });
     assert.deepEqual(afterUnloadOne.enabledLocalModels, ['qwen3-0.6b']);
     assert.equal(afterUnloadOne.engine, 'qwen3-0.6b');
+    assert.equal(afterUnloadOne.localModelId, 'qwen3-0.6b');
     assert.equal(afterUnloadOne.sceneEngines.selection, 'inherit');
     assert.equal(resolveEngineForScene(afterUnloadOne, 'selection'), 'qwen3-0.6b');
 
     // Unloading the last local model falls back cleanly to chrome
     const afterUnloadAll = mergeSettings({
       ...afterUnloadOne,
-      ...disableLocalModelInSettings(afterUnloadOne, 'qwen3-0.6b'),
+      ...disableLocalModelInSettings(afterUnloadOne, 'qwen3-0.6b', ['qwen3-0.6b']),
     });
     assert.deepEqual(afterUnloadAll.enabledLocalModels, []);
     assert.equal(afterUnloadAll.engine, 'chrome');
     assert.equal(resolveEngineForScene(afterUnloadAll, 'selection'), 'chrome');
+  });
+
+  it('never falls back to a local model that has not been downloaded', () => {
+    const base = mergeSettings({
+      engine: 'hy-mt-1.8b',
+      localModelId: 'hy-mt-1.8b',
+      enabledLocalModels: ['hy-mt-1.8b', 'translategemma-4b'],
+      sceneEngines: {
+        page: 'chrome',
+        selection: 'hy-mt-1.8b',
+        input: 'inherit',
+        subtitle: 'inherit',
+        panel: 'inherit',
+      },
+    });
+
+    // translategemma-4b 启用但未下载：回退到 chrome，localModelId 不改指未下载模型
+    const patch = disableLocalModelInSettings(base, 'hy-mt-1.8b', ['hy-mt-1.8b']);
+    assert.equal(patch.engine, 'chrome');
+    assert.equal(patch.localModelId, undefined);
+    const next = mergeSettings({ ...base, ...patch });
+    assert.equal(next.engine, 'chrome');
+    assert.equal(resolveEngineForScene(next, 'selection'), 'chrome');
+
+    // 未提供缓存信息时同样保守回退到 chrome
+    assert.equal(disableLocalModelInSettings(base, 'hy-mt-1.8b').engine, 'chrome');
+  });
+
+  it('leaves routing untouched when disabling a model that is not in use', () => {
+    const base = mergeSettings({
+      engine: 'qwen3-0.6b',
+      localModelId: 'qwen3-0.6b',
+      enabledLocalModels: ['qwen3-0.6b', 'hy-mt-1.8b'],
+      sceneEngines: {
+        page: 'chrome',
+        selection: 'qwen3-0.6b',
+        input: 'inherit',
+        subtitle: 'inherit',
+        panel: 'inherit',
+      },
+    });
+    const patch = disableLocalModelInSettings(base, 'hy-mt-1.8b', ['qwen3-0.6b', 'hy-mt-1.8b']);
+    assert.deepEqual(patch, { enabledLocalModels: ['qwen3-0.6b'] });
+    const next = mergeSettings({ ...base, ...patch });
+    assert.equal(next.engine, 'qwen3-0.6b');
+    assert.equal(next.localModelId, 'qwen3-0.6b');
+    assert.equal(next.sceneEngines.selection, 'qwen3-0.6b');
+  });
+});
+
+describe('glossary single-entry upsert', () => {
+  const a = { id: 'a', source: 'race condition', target: '竞态条件' };
+  const b = { id: 'b', source: 'deadlock', target: '死锁' };
+
+  it('prepends new entries and replaces an existing id in place', () => {
+    assert.deepEqual(upsertGlossaryEntry([a], b), [b, a]);
+    const edited = { ...a, target: '竞争条件' };
+    assert.deepEqual(upsertGlossaryEntry([b, a], edited), [b, edited]);
+  });
+
+  it('drops older entries with the same source, ignoring case', () => {
+    const dup = { id: 'c', source: 'Race Condition', target: '竞态' };
+    assert.deepEqual(upsertGlossaryEntry([a, b], dup), [dup, b]);
+  });
+});
+
+// 术语表窄消息需要完整的后台环境：最小 chrome 模拟，storage 读写带异步延迟以暴露读改写竞态
+describe('glossary narrow messages in background', () => {
+  const EXT_ID = 'inktrans-core-test';
+  const extensionPage = { id: EXT_ID, url: `chrome-extension://${EXT_ID}/options.html` };
+  const contentScript = { id: EXT_ID, url: 'https://example.com/a', tab: { id: 3 } };
+  const store: Record<string, unknown> = {};
+  const tick = () => new Promise((r) => setTimeout(r, 1));
+  const unused = { addListener() {} };
+  let receive: (msg: unknown, sender: unknown, sendResponse: (r: unknown) => void) => unknown;
+  const send = (msg: unknown, sender: unknown) =>
+    new Promise<{ ok: boolean; data?: any; error?: string }>((resolve) => {
+      receive(msg, sender, resolve);
+    });
+
+  before(async () => {
+    (globalThis as any).chrome = {
+      runtime: {
+        id: EXT_ID,
+        getURL: (p: string) => `chrome-extension://${EXT_ID}/${p}`,
+        ContextType: { OFFSCREEN_DOCUMENT: 'OFFSCREEN_DOCUMENT', TAB: 'TAB' },
+        getContexts: async () => [{}],
+        sendMessage: async () => ({ ok: true, data: null }),
+        getPlatformInfo: async () => ({}),
+        onInstalled: unused,
+        onStartup: unused,
+        onConnect: unused,
+        onMessage: {
+          addListener(fn: typeof receive) {
+            receive = fn;
+          },
+        },
+      },
+      storage: {
+        local: {
+          async get(key: string) {
+            await tick();
+            return { [key]: structuredClone(store[key]) };
+          },
+          async set(obj: Record<string, unknown>) {
+            await tick();
+            Object.assign(store, structuredClone(obj));
+          },
+        },
+      },
+      tabs: { query: async () => [], sendMessage: async () => undefined },
+      offscreen: { createDocument: async () => {}, Reason: {} },
+      action: { onClicked: unused },
+      contextMenus: { onClicked: unused },
+      commands: { onCommand: unused },
+    };
+    await import('../src/background/index.js');
+  });
+
+  after(() => {
+    delete (globalThis as any).chrome;
+  });
+
+  it('keeps both entries when two upserts race', async () => {
+    store.inktrans_glossary = [{ id: 'old', source: 'kernel', target: '内核' }];
+    const [r1, r2] = await Promise.all([
+      send({ type: 'GLOSSARY_UPSERT', entry: { id: 'x', source: 'mutex', target: '互斥锁' } }, extensionPage),
+      send({ type: 'GLOSSARY_UPSERT', entry: { id: 'y', source: 'futex', target: '快速互斥锁' } }, extensionPage),
+    ]);
+    assert.equal(r1.ok, true);
+    assert.equal(r2.ok, true);
+    const ids = (store.inktrans_glossary as Array<{ id: string }>).map((g) => g.id).sort();
+    assert.deepEqual(ids, ['old', 'x', 'y']);
+  });
+
+  it('deletes a single entry without touching concurrent upserts', async () => {
+    store.inktrans_glossary = [
+      { id: 'a', source: 'a', target: 'A' },
+      { id: 'b', source: 'b', target: 'B' },
+    ];
+    await Promise.all([
+      send({ type: 'GLOSSARY_DELETE', id: 'a' }, extensionPage),
+      send({ type: 'GLOSSARY_UPSERT', entry: { id: 'c', source: 'c', target: 'C' } }, extensionPage),
+    ]);
+    const ids = (store.inktrans_glossary as Array<{ id: string }>).map((g) => g.id).sort();
+    assert.deepEqual(ids, ['b', 'c']);
+  });
+
+  it('rejects glossary writes from content scripts and invalid entries', async () => {
+    store.inktrans_glossary = [{ id: 'a', source: 'a', target: 'A' }];
+    const upsert = await send(
+      { type: 'GLOSSARY_UPSERT', entry: { id: 'z', source: 'z', target: 'Z' } },
+      contentScript,
+    );
+    assert.equal(upsert.ok, false);
+    const del = await send({ type: 'GLOSSARY_DELETE', id: 'a' }, contentScript);
+    assert.equal(del.ok, false);
+    const invalid = await send(
+      { type: 'GLOSSARY_UPSERT', entry: { id: 'z', source: '  ', target: 'Z' } },
+      extensionPage,
+    );
+    assert.equal(invalid.ok, false);
+    assert.deepEqual(store.inktrans_glossary, [{ id: 'a', source: 'a', target: 'A' }]);
   });
 });

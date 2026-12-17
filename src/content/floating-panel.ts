@@ -1,3 +1,4 @@
+import { contentLocale, t } from '../i18n/content.js';
 import type { InkTransSettings } from '../shared/types.js';
 
 const FLOATING_HOST_ID = 'inktrans-floating-host';
@@ -16,6 +17,7 @@ export class FloatingPanel {
 
   private isOpen = false;
   private pageActive = false;
+  private appliedLocale = contentLocale();
 
   // Dragging state for floating window
   private dragOffset = { x: 0, y: 0 };
@@ -42,17 +44,37 @@ export class FloatingPanel {
   public updateSettings(next: InkTransSettings) {
     this.settings = next;
     this.syncDockVisibility();
+    if (this.appliedLocale !== contentLocale()) this.applyLocale();
+  }
+
+  // 界面语言变化时逐项刷新外壳文案，不重建 iframe
+  private applyLocale() {
+    this.appliedLocale = contentLocale();
+    if (!this.dockEl || !this.winEl) return;
+    const grip = this.dockEl.querySelector<HTMLElement>('.dock-grip');
+    if (grip) grip.title = t('dock.drag');
+    const panelBtn = this.dockEl.querySelector<HTMLElement>('.dock-panel');
+    if (panelBtn) panelBtn.title = t('dock.togglePanel');
+    const title = this.winEl.querySelector<HTMLElement>('.win-title');
+    if (title?.firstChild) title.firstChild.textContent = t('brand.name');
+    const titleEn = this.winEl.querySelector<HTMLElement>('.win-en');
+    if (titleEn) titleEn.textContent = this.brandSubtitle();
+    const settingsBtn = this.winEl.querySelector<HTMLElement>('.win-settings');
+    if (settingsBtn) settingsBtn.title = t('win.settings');
+    const closeBtn = this.winEl.querySelector<HTMLElement>('.win-close');
+    if (closeBtn) closeBtn.title = t('win.close');
+    this.setPageActive(this.pageActive);
   }
 
   public setPageActive(active: boolean) {
     this.pageActive = active;
     if (this.pageBtnEl) {
-      this.pageBtnEl.textContent = active ? '还原原文' : '翻译本页';
+      this.pageBtnEl.textContent = active ? t('win.restorePage') : t('win.translatePage');
       this.pageBtnEl.classList.toggle('active', active);
     }
     if (this.dockPageBtnEl) {
       this.dockPageBtnEl.classList.toggle('active', active);
-      this.dockPageBtnEl.title = active ? '墨译：还原当前网页原文' : '墨译：双语对照翻译本页';
+      this.dockPageBtnEl.title = active ? t('dock.restorePage') : t('dock.translatePage');
     }
   }
 
@@ -74,9 +96,18 @@ export class FloatingPanel {
     if (!this.winEl) return;
 
     if (!this.iframeEl) {
+      // 用 getURL 构造地址（兼容 use_dynamic_url）；扩展更新后旧脚本上下文失效会抛错
+      let src: string;
+      try {
+        src = chrome.runtime.getURL('workbench.html?embedded=1');
+      } catch {
+        const panelBtn = this.dockEl?.querySelector<HTMLElement>('.dock-panel');
+        if (panelBtn) panelBtn.title = t('common.extensionUpdated');
+        return;
+      }
       const iframe = document.createElement('iframe');
       iframe.className = 'win-iframe';
-      iframe.src = chrome.runtime.getURL('workbench.html?embedded=1');
+      iframe.src = src;
       iframe.allow = 'clipboard-write';
       this.winEl.appendChild(iframe);
       this.iframeEl = iframe;
@@ -92,6 +123,11 @@ export class FloatingPanel {
     if (this.winEl) {
       this.winEl.style.display = 'none';
     }
+  }
+
+  // 中文界面在“墨译”后附英文名；英文界面标题已是 InkTrans，不再重复
+  private brandSubtitle(): string {
+    return contentLocale() === 'zh' ? 'InkTrans' : '';
   }
 
   private syncDockVisibility() {
@@ -385,11 +421,11 @@ export class FloatingPanel {
     this.dockEl = document.createElement('div');
     this.dockEl.className = 'dock';
     this.dockEl.innerHTML = `
-      <div class="dock-grip" title="拖动调整位置"></div>
-      <button class="dock-btn dock-page" title="墨译：双语对照翻译本页">
+      <div class="dock-grip" title="${t('dock.drag')}"></div>
+      <button class="dock-btn dock-page" title="${t('dock.translatePage')}">
         <img src="${iconUrl}" alt="InkTrans" />
       </button>
-      <button class="dock-btn dock-panel" title="打开 / 收起墨译浮窗 (Alt+Shift+I)">
+      <button class="dock-btn dock-panel" title="${t('dock.togglePanel')}">
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
           <rect x="2" y="2.5" width="12" height="11"/>
           <line x1="2" y1="6" x2="14" y2="6"/>
@@ -426,17 +462,17 @@ export class FloatingPanel {
       <div class="win-bar">
         <div class="win-brand">
           <img class="win-logo" src="${iconUrl}" alt="InkTrans" />
-          <span class="win-title">墨译<span class="win-en">InkTrans</span></span>
+          <span class="win-title">${t('brand.name')}<span class="win-en">${this.brandSubtitle()}</span></span>
         </div>
         <div class="win-actions">
-          <button class="win-page-btn" type="button">翻译本页</button>
-          <button class="win-settings" type="button" title="打开设置与模型中心">
+          <button class="win-page-btn" type="button">${t('win.translatePage')}</button>
+          <button class="win-settings" type="button" title="${t('win.settings')}">
             <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="10" cy="10" r="3"/>
               <path d="M16.5 10a6.5 6.5 0 0 0-.1-1l1.8-1.4-1.6-2.8-2.1.8a6.4 6.4 0 0 0-1.7-1L12.5 2.4h-5l-.3 2.2a6.4 6.4 0 0 0-1.7 1l-2.1-.8-1.6 2.8L3.6 9a6.5 6.5 0 0 0 0 2l-1.8 1.4 1.6 2.8 2.1-.8a6.4 6.4 0 0 0 1.7 1l.3 2.2h5l.3-2.2a6.4 6.4 0 0 0 1.7-1l2.1.8 1.6-2.8L16.4 11c.1-.3.1-.7.1-1z"/>
             </svg>
           </button>
-          <button class="win-close" type="button" title="收起浮窗 (Esc)">×</button>
+          <button class="win-close" type="button" title="${t('win.close')}">×</button>
         </div>
       </div>
     `;
@@ -454,7 +490,11 @@ export class FloatingPanel {
 
     settingsBtn.addEventListener('mousedown', (e) => e.stopPropagation());
     settingsBtn.addEventListener('click', () => {
-      chrome.runtime.sendMessage({ type: 'OPEN_OPTIONS_PAGE', section: 'models' }).catch(() => {});
+      try {
+        chrome.runtime.sendMessage({ type: 'OPEN_OPTIONS_PAGE', section: 'models' }).catch(() => {});
+      } catch {
+        // 扩展上下文失效时同步抛错，忽略
+      }
     });
 
     closeBtn.addEventListener('mousedown', (e) => e.stopPropagation());

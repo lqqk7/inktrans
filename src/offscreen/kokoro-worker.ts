@@ -8,13 +8,13 @@ import {
 } from '@huggingface/transformers';
 import { phonemize } from 'phonemizer';
 import { KOKORO_MODEL_ID } from '../shared/models.js';
-import { MODEL_MIRRORS } from '../shared/storage.js';
+import { buildModelCachePrefix, MODEL_MIRRORS } from '../shared/storage.js';
 import type { KokoroStatus, ModelMirrorId } from '../shared/types.js';
 
 type KokoroWorkerCommand =
   | { type: 'INIT_ENV'; wasmBaseUrl: string }
   | { type: 'CHECK_STATUS'; id: string; mirror: ModelMirrorId; voice: string }
-  | { type: 'PREPARE'; id: string; mirror: ModelMirrorId; voice: string }
+  | { type: 'PREPARE'; id: string; mirror: ModelMirrorId; voice: string; onlyIfCached?: boolean }
   | {
       type: 'SYNTHESIZE';
       id: string;
@@ -34,6 +34,16 @@ let wasmBaseUrl = '';
 let model: StyleTextToSpeech2Model | null = null;
 let tokenizer: PreTrainedTokenizer | null = null;
 let loadPromise: Promise<void> | null = null;
+let loadPromiseGen = -1;
+// 加载代次：卸载/删除时递增，使进行中的加载作废
+let kokoroGen = 0;
+// 加载与删缓存串行执行
+let opChain: Promise<unknown> = Promise.resolve();
+// 中断进行中的模型下载
+let loadAbortController: AbortController | null = null;
+// 正在合成的任务；卸载前须等待其结束
+const activeSyntheses = new Set<Promise<unknown>>();
+const LOAD_CANCELLED = 'Kokoro 加载已取消';
 const voiceCache = new Map<string, Float32Array>();
 
 let status: KokoroStatus = {
@@ -54,7 +64,34 @@ function emitStatus(patch: Partial<KokoroStatus>) {
   self.postMessage({ type: 'KOKORO_STATUS', status });
 }
 
+function withOpLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = opChain.catch(() => {}).then(fn);
+  opChain = next.catch(() => {});
+  return next;
+}
+
+function cancelPendingLoad() {
+  kokoroGen += 1;
+  // 不在此置空：被取消的加载后续请求仍需拿到已中断的 signal，由该次加载的 finally 清理
+  loadAbortController?.abort();
+}
+
+let fetchPatched = false;
+
+// 给 Kokoro 模型下载挂上 AbortSignal，取消时真正中断网络请求
+function patchAbortableFetch() {
+  if (fetchPatched) return;
+  fetchPatched = true;
+  const baseFetch = env.fetch;
+  env.fetch = (input: string | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.href;
+    const signal = url.includes(`/${KOKORO_MODEL_ID}/`) ? loadAbortController?.signal : undefined;
+    return baseFetch(input, signal ? { ...(init ?? {}), signal } : init);
+  };
+}
+
 function configureEnv(mirror: ModelMirrorId) {
+  patchAbortableFetch();
   env.allowLocalModels = false;
   env.allowRemoteModels = true;
   env.useBrowserCache = true;
@@ -137,23 +174,33 @@ async function textToPhonemes(rawText: string, voiceId: string): Promise<string>
   return ipa.trim();
 }
 
-async function checkCached(): Promise<{ cached: boolean; cachedBytes: number }> {
+async function checkCached(
+  mirror: ModelMirrorId,
+): Promise<{ cached: boolean; cachedBytes: number; otherMirrorCached: boolean }> {
   try {
-    if (typeof caches === 'undefined') return { cached: false, cachedBytes: 0 };
+    if (typeof caches === 'undefined') return { cached: false, cachedBytes: 0, otherMirrorCached: false };
     const cache = await caches.open('transformers-cache');
     const keys = await cache.keys();
+    // 缓存键含镜像 host，只认当前镜像下的文件
+    const prefix = buildModelCachePrefix(mirror, KOKORO_MODEL_ID);
     let hasOnnx = false;
+    let otherMirrorCached = false;
     let totalBytes = 0;
     for (const req of keys) {
-      if (!req.url.includes(KOKORO_MODEL_ID)) continue;
+      if (!req.url.startsWith(prefix)) {
+        if (req.url.includes(`/${KOKORO_MODEL_ID}/`) && req.url.includes('model_quantized.onnx')) {
+          otherMirrorCached = true;
+        }
+        continue;
+      }
       if (req.url.includes('model_quantized.onnx')) hasOnnx = true;
       const resp = await cache.match(req);
       const len = Number(resp?.headers.get('content-length') || 0);
       if (len > 0) totalBytes += len;
     }
-    return { cached: hasOnnx, cachedBytes: totalBytes };
+    return { cached: hasOnnx, cachedBytes: totalBytes, otherMirrorCached: !hasOnnx && otherMirrorCached };
   } catch {
-    return { cached: false, cachedBytes: 0 };
+    return { cached: false, cachedBytes: 0, otherMirrorCached: false };
   }
 }
 
@@ -194,34 +241,60 @@ async function loadVoiceEmbedding(voiceId: string, mirror: ModelMirrorId): Promi
   return arr;
 }
 
-async function ensureKokoroReady(mirror: ModelMirrorId, voice: string): Promise<void> {
+async function ensureKokoroReady(
+  mirror: ModelMirrorId,
+  voice: string,
+  onlyIfCached = false,
+): Promise<void> {
   if (model && tokenizer) {
     await loadVoiceEmbedding(voice, mirror);
     emitStatus({ state: 'ready', mirror, voice, progress: 100, cached: true, error: undefined });
     return;
   }
 
-  if (loadPromise) {
-    await loadPromise;
-    await loadVoiceEmbedding(voice, mirror);
-    return;
+  // 检查与登记之间不能有 await，否则并发请求会各自加载
+  if (!loadPromise || loadPromiseGen !== kokoroGen) {
+    const task = loadKokoro(mirror, voice, onlyIfCached);
+    loadPromise = task;
+    loadPromiseGen = kokoroGen;
+    void task
+      .finally(() => {
+        if (loadPromise === task) loadPromise = null;
+      })
+      .catch(() => {});
   }
+  await loadPromise;
+  await loadVoiceEmbedding(voice, mirror);
+}
 
-  configureEnv(mirror);
-  const { cached } = await checkCached();
-  const fileTotals = new Map<string, { loaded: number; total: number }>();
+function loadKokoro(mirror: ModelMirrorId, voice: string, onlyIfCached: boolean): Promise<void> {
+  const gen = kokoroGen;
+  const isCancelled = () => kokoroGen !== gen;
 
-  emitStatus({
-    state: cached ? 'loading' : 'downloading',
-    mirror,
-    voice,
-    progress: 0,
-    currentFile: cached ? '正在从本地缓存加载 Kokoro-82M...' : '准备下载 Kokoro-82M (~88 MB)...',
-    cached,
-    error: undefined,
-  });
+  return withOpLock(async () => {
+    if (isCancelled()) throw new Error(LOAD_CANCELLED);
+    if (model && tokenizer) return;
 
-  loadPromise = (async () => {
+    configureEnv(mirror);
+    const { cached } = await checkCached(mirror);
+    if (isCancelled()) throw new Error(LOAD_CANCELLED);
+    if (onlyIfCached && !cached) throw new Error('当前镜像下未找到 Kokoro 本地缓存，已跳过加载');
+
+    const fileTotals = new Map<string, { loaded: number; total: number }>();
+    const controller = new AbortController();
+    loadAbortController = controller;
+
+    emitStatus({
+      state: cached ? 'loading' : 'downloading',
+      mirror,
+      voice,
+      progress: 0,
+      currentFile: cached ? '正在从本地缓存加载 Kokoro-82M...' : '准备下载 Kokoro-82M (~88 MB)...',
+      cached,
+      otherMirrorCached: false,
+      error: undefined,
+    });
+
     try {
       const progress_callback = (info: {
         status?: string;
@@ -230,7 +303,8 @@ async function ensureKokoroReady(mirror: ModelMirrorId, voice: string): Promise<
         total?: number;
         progress?: number;
       }) => {
-        if (!info) return;
+        // 已取消的加载不再推送进度
+        if (!info || isCancelled()) return;
         const file = info.file || '';
         if (info.status === 'initiate' && file && !fileTotals.has(file)) {
           fileTotals.set(file, { loaded: 0, total: 0 });
@@ -273,9 +347,23 @@ async function ensureKokoroReady(mirror: ModelMirrorId, voice: string): Promise<
         AutoTokenizer.from_pretrained(KOKORO_MODEL_ID, { progress_callback }),
       ]);
 
+      // 加载期间被卸载/删除：释放新实例，不写入
+      if (isCancelled()) {
+        await disposeModel(loadedModel as StyleTextToSpeech2Model);
+        throw new Error(LOAD_CANCELLED);
+      }
+
       await loadVoiceEmbedding(voice, mirror);
+      if (isCancelled()) {
+        await disposeModel(loadedModel as StyleTextToSpeech2Model);
+        throw new Error(LOAD_CANCELLED);
+      }
+
+      // 防御：若已有旧实例，先释放
+      const stale = model;
       model = loadedModel as StyleTextToSpeech2Model;
       tokenizer = loadedTok;
+      if (stale && stale !== model) void disposeModel(stale);
 
       emitStatus({
         state: 'ready',
@@ -284,18 +372,26 @@ async function ensureKokoroReady(mirror: ModelMirrorId, voice: string): Promise<
         progress: 100,
         currentFile: '',
         cached: true,
+        otherMirrorCached: false,
         error: undefined,
       });
     } catch (err) {
+      if (isCancelled()) throw new Error(LOAD_CANCELLED);
       const message = err instanceof Error ? err.message : String(err);
       emitStatus({ state: 'error', error: message, currentFile: '' });
       throw err;
     } finally {
-      loadPromise = null;
+      if (loadAbortController === controller) loadAbortController = null;
     }
-  })();
+  });
+}
 
-  await loadPromise;
+async function disposeModel(target: StyleTextToSpeech2Model): Promise<void> {
+  try {
+    await (target as unknown as { dispose?: () => Promise<void> }).dispose?.();
+  } catch {
+    // ignore
+  }
 }
 
 function splitSentences(text: string): string[] {
@@ -323,6 +419,21 @@ async function synthesize(cmd: Extract<KokoroWorkerCommand, { type: 'SYNTHESIZE'
   if (!model || !tokenizer) {
     throw new Error('Kokoro 语音模型未就绪');
   }
+  const task = runSynthesis(cmd, model, tokenizer, kokoroGen);
+  activeSyntheses.add(task);
+  try {
+    await task;
+  } finally {
+    activeSyntheses.delete(task);
+  }
+}
+
+async function runSynthesis(
+  cmd: Extract<KokoroWorkerCommand, { type: 'SYNTHESIZE' }>,
+  model: StyleTextToSpeech2Model,
+  tokenizer: PreTrainedTokenizer,
+  gen: number,
+) {
 
   const started = performance.now();
   const voiceData = await loadVoiceEmbedding(cmd.voice, cmd.mirror);
@@ -331,6 +442,8 @@ async function synthesize(cmd: Extract<KokoroWorkerCommand, { type: 'SYNTHESIZE'
   let totalSamples = 0;
 
   for (const sentence of sentences) {
+    // 模型被卸载/删除时停止合成，不再使用即将释放的实例
+    if (kokoroGen !== gen) throw new Error('朗读已取消：语音模型已卸载');
     const phonemes = await textToPhonemes(sentence, cmd.voice);
     if (!phonemes) continue;
     const { input_ids } = tokenizer(phonemes, { truncation: true });
@@ -380,16 +493,14 @@ async function synthesize(cmd: Extract<KokoroWorkerCommand, { type: 'SYNTHESIZE'
 }
 
 async function unloadKokoro() {
-  if (model) {
-    try {
-      await (model as unknown as { dispose?: () => Promise<void> }).dispose?.();
-    } catch {
-      // ignore
-    }
-    model = null;
-    tokenizer = null;
-  }
-  const { cached, cachedBytes } = await checkCached();
+  cancelPendingLoad();
+  const current = model;
+  model = null;
+  tokenizer = null;
+  // 等正在进行的合成结束后再释放
+  await Promise.allSettled(Array.from(activeSyntheses));
+  if (current) await disposeModel(current);
+  const { cached, cachedBytes, otherMirrorCached } = await checkCached(status.mirror);
   emitStatus({
     state: 'idle',
     progress: cached ? 100 : 0,
@@ -397,6 +508,7 @@ async function unloadKokoro() {
     totalBytes: cachedBytes,
     currentFile: '',
     cached,
+    otherMirrorCached,
     speaking: false,
     error: undefined,
   });
@@ -404,19 +516,24 @@ async function unloadKokoro() {
 
 async function clearKokoroCache(mirror: ModelMirrorId, voice: string) {
   await unloadKokoro();
-  voiceCache.clear();
-  try {
-    if (typeof caches !== 'undefined') {
-      const cache = await caches.open('transformers-cache');
-      const keys = await cache.keys();
-      await Promise.all(
-        keys.filter((req) => req.url.includes(KOKORO_MODEL_ID)).map((req) => cache.delete(req)),
-      );
-      await caches.delete(VOICE_CACHE_NAME);
+  // 在操作锁内执行：等被取消的加载结束后再清缓存，避免残留文件写回
+  await withOpLock(async () => {
+    voiceCache.clear();
+    try {
+      if (typeof caches !== 'undefined') {
+        const cache = await caches.open('transformers-cache');
+        const keys = await cache.keys();
+        await Promise.all(
+          keys
+            .filter((req) => req.url.includes(`/${KOKORO_MODEL_ID}/`))
+            .map((req) => cache.delete(req)),
+        );
+        await caches.delete(VOICE_CACHE_NAME);
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
-  }
+  });
   emitStatus({
     state: 'idle',
     mirror,
@@ -426,6 +543,7 @@ async function clearKokoroCache(mirror: ModelMirrorId, voice: string) {
     totalBytes: 0,
     currentFile: '',
     cached: false,
+    otherMirrorCached: false,
     speaking: false,
     error: undefined,
   });
@@ -441,12 +559,13 @@ self.addEventListener('message', async (event: MessageEvent<KokoroWorkerCommand>
         wasmBaseUrl = cmd.wasmBaseUrl;
         break;
       case 'CHECK_STATUS': {
-        const { cached, cachedBytes } = await checkCached();
+        const { cached, cachedBytes, otherMirrorCached } = await checkCached(cmd.mirror);
         const isBusy = status.state === 'downloading' || status.state === 'loading';
         emitStatus({
           mirror: cmd.mirror,
           voice: cmd.voice,
           cached,
+          otherMirrorCached,
           loadedBytes: isBusy ? status.loadedBytes : cachedBytes,
           totalBytes: isBusy ? status.totalBytes : cachedBytes,
           state: model ? 'ready' : isBusy ? status.state : 'idle',
@@ -456,7 +575,7 @@ self.addEventListener('message', async (event: MessageEvent<KokoroWorkerCommand>
         break;
       }
       case 'PREPARE': {
-        await ensureKokoroReady(cmd.mirror, cmd.voice);
+        await ensureKokoroReady(cmd.mirror, cmd.voice, cmd.onlyIfCached);
         self.postMessage({ type: 'RESULT', id: cmd.id, ok: true, data: status });
         break;
       }

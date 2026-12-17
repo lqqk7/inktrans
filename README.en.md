@@ -61,7 +61,7 @@ Requires desktop Chrome 138 or later (hardware acceleration enabled for optional
 
 ## Local Model Guide
 
-Model weights are **not bundled in the extension zip**. When you choose to enable a local model, static ONNX weights are downloaded on demand from Hugging Face (or HF Mirror) and cached in browser `CacheStorage` for offline use.
+Model weights are **not bundled in the extension zip**. Static ONNX weights are downloaded on demand from Hugging Face (or HF Mirror) and cached in browser `CacheStorage` for offline use. Translation models are never downloaded in the background, only when you download or enable them in Settings or explicitly pick a local model to translate with; the Kokoro voice model (~88 MB) can be downloaded in Settings and is also downloaded automatically the first time you use Kokoro read-aloud.
 
 | Engine / Model | Download Size | Recommended Hardware | Speed | Best For |
 | --- | --- | --- | --- | --- |
@@ -69,7 +69,7 @@ Model weights are **not bundled in the extension zip**. When you choose to enabl
 | **Qwen3 0.6B** (Light) | 543 MB (`q4f16`) | ~1.0–1.5 GB RAM/VRAM, 8–16 GB laptops / M1+ | ~120+ tok/s | Offline full-page on low-spec devices, quick selections |
 | **Tencent Hunyuan HY-MT1.5 1.8B** (Balanced) | 1.14 GB (`q4f16`) | ~2.2–3.0 GB VRAM, 16 GB+ Apple Silicon or 4 GB+ GPU | 63–98 tok/s (M5 Pro) | Natural phrasing, slang/tech terms, input boxes, subtitles, glossaries |
 | **Google TranslateGemma 4B** (Flagship) | 2.53 GB (`q4f16`) | ~4.5–5.5 GB VRAM, 24 GB+ M Pro/Max or 8 GB+ GPU | ~25–45 tok/s | Academic papers, long-form reading, 100+ global languages |
-| **Kokoro-82M Neural TTS** (Read-Aloud) | ~88 MB (`q8`) + 0.5 MB/voice | Any modern desktop browser (WASM Worker) | Real-time 24 kHz | 10 natural US/UK English voices; non-English auto-falls back to OS voices |
+| **Kokoro-82M Neural TTS** (Read-Aloud) | ~88 MB (`q8`) + 0.5 MB/voice | Any modern desktop browser (WASM Worker) | Real-time 24 kHz | 10 natural US/UK English voices; non-English auto-falls back to on-device OS voices only |
 
 ## Shortcuts
 
@@ -102,7 +102,7 @@ Requires Node.js 20+, pnpm 9+, and desktop Chrome 138+ for end-to-end tests.
 ```bash
 pnpm install        # install dependencies
 pnpm typecheck      # TypeScript check
-pnpm test           # unit tests (19)
+pnpm test           # unit tests
 pnpm build          # build extension into dist/
 pnpm zip            # create release/inktrans-<version>.zip + SHA-256
 pnpm test:e2e       # real Chrome end-to-end suite (14)

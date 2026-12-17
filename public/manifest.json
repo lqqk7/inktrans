@@ -3,7 +3,7 @@
   "name": "__MSG_extName__",
   "short_name": "__MSG_extShortName__",
   "description": "__MSG_extDescription__",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "default_locale": "zh_CN",
   "options_ui": {
     "page": "options.html",
@@ -29,8 +29,7 @@
   "permissions": [
     "storage",
     "offscreen",
-    "contextMenus",
-    "activeTab"
+    "contextMenus"
   ],
   "host_permissions": [
     "https://huggingface.co/*",
@@ -46,7 +45,8 @@
         "workbench.css",
         "assets/icons/*"
       ],
-      "matches": ["http://*/*", "https://*/*"]
+      "matches": ["http://*/*", "https://*/*"],
+      "use_dynamic_url": true
     }
   ],
   "content_security_policy": {

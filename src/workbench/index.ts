@@ -1,22 +1,22 @@
-import { getLanguageDef, LANGUAGES } from '../shared/languages.js';
+import { localizeRuntimeText } from '../i18n/runtime.js';
+import { WORKBENCH_MESSAGES } from '../i18n/workbench.js';
+import { applyDomTranslations, createTranslator, resolveLocale, type ResolvedLocale } from '../shared/i18n.js';
+import { languageDisplayName, LANGUAGES } from '../shared/languages.js';
 import type {
   AppStateResponse,
   StreamPortClientMessage,
   StreamPortServerMessage,
 } from '../shared/messages.js';
-import {
-  CHROME_BUILTIN_SPEC,
-  getEngineDisplayName,
-  LOCAL_TRANSLATION_MODELS,
-} from '../shared/models.js';
+import { getLocalModelSpec, LOCAL_TRANSLATION_MODELS } from '../shared/models.js';
 import { normalizeDomain, resolveDomainPolicy, resolveEngineForScene } from '../shared/rules.js';
-import { DEFAULT_SETTINGS } from '../shared/storage.js';
+import { DEFAULT_SETTINGS, getSettings, mergeSettings, STORAGE_KEYS } from '../shared/storage.js';
 import type {
   AllModelsStatus,
   BilingualStyle,
   EngineId,
   HistoryItem,
   InkTransSettings,
+  LocalTranslationModelId,
   TranslateResult,
 } from '../shared/types.js';
 
@@ -35,6 +35,47 @@ let selectedWorkbenchEngine: EngineId = 'chrome';
 let activeRequestId: string | null = null;
 let streamPort: chrome.runtime.Port | null = null;
 
+let locale: ResolvedLocale = resolveLocale(undefined);
+const t = createTranslator(WORKBENCH_MESSAGES, () => locale);
+
+/** 文案可延迟求值，切换界面语言时重新计算。 */
+type Text = string | (() => string);
+const resolveText = (v: Text) => (typeof v === 'function' ? v() : v);
+
+let outputState: { text: Text; meta: Text; isEmpty: boolean } = {
+  text: () => t('output.placeholder'),
+  meta: () => t('output.waiting'),
+  isEmpty: true,
+};
+let pageTranslateActive = false;
+
+interface BenchRow {
+  engine: EngineId;
+  ok: boolean;
+  durationMs?: number;
+  tokensPerSec?: number;
+  text: string;
+}
+let benchState: {
+  total: number;
+  skipped: LocalTranslationModelId[];
+  rows: BenchRow[];
+} | null = null;
+
+function langName(code: string): string {
+  return languageDisplayName(code, locale);
+}
+
+/** 引擎展示名：Chrome 原生走文案表；本地模型若有英文短名（models.ts 补充中）则用之。 */
+function engineName(engine: EngineId): string {
+  if (engine === 'chrome') return t('engine.chrome');
+  const spec = getLocalModelSpec(engine);
+  if (locale === 'en') {
+    return (spec as unknown as { shortLabelEn?: string }).shortLabelEn ?? spec.shortLabel;
+  }
+  return spec.shortLabel;
+}
+
 function $(id: string): HTMLElement {
   const el = document.getElementById(id);
   if (!el) throw new Error(`Missing #${id}`);
@@ -46,7 +87,7 @@ async function sendBg<T>(msg: Record<string, unknown>): Promise<T> {
     | { ok: true; data: T }
     | { ok: false; error: string };
   if (!resp || !resp.ok) {
-    throw new Error(resp?.error || '请求失败');
+    throw new Error(resp?.error ? localizeRuntimeText(resp.error, locale) : t('error.requestFailed'));
   }
   return resp.data;
 }
@@ -56,41 +97,48 @@ function escapeHtml(str: string): string {
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 function populateLanguageSelects() {
   const srcSelect = $('sel-source-lang') as HTMLSelectElement;
   const tgtSelect = $('sel-target-lang') as HTMLSelectElement;
-  srcSelect.innerHTML = '<option value="auto">自动检测</option>';
+  const prevSrc = srcSelect.value;
+  const prevTgt = tgtSelect.value;
+  srcSelect.innerHTML = `<option value="auto">${escapeHtml(t('lang.auto'))}</option>`;
   tgtSelect.innerHTML = '';
   for (const lang of LANGUAGES) {
-    const label = `${lang.nameZh} (${lang.nativeName})`;
-    srcSelect.insertAdjacentHTML('beforeend', `<option value="${lang.code}">${label}</option>`);
-    tgtSelect.insertAdjacentHTML('beforeend', `<option value="${lang.code}">${label}</option>`);
+    const name = langName(lang.code);
+    const label = name === lang.nativeName ? name : `${name} (${lang.nativeName})`;
+    const opt = `<option value="${lang.code}">${escapeHtml(label)}</option>`;
+    srcSelect.insertAdjacentHTML('beforeend', opt);
+    tgtSelect.insertAdjacentHTML('beforeend', opt);
   }
+  if (prevSrc) srcSelect.value = prevSrc;
+  if (prevTgt) tgtSelect.value = prevTgt;
 }
 
 function renderEngineSelector() {
   const sel = $('sel-workbench-engine') as HTMLSelectElement;
   const enabled = new Set(settings.enabledLocalModels);
   const opts: string[] = [
-    `<option value="chrome">${CHROME_BUILTIN_SPEC.shortLabel}（极速 · 0 MB）</option>`,
+    `<option value="chrome">${escapeHtml(engineName('chrome') + t('engine.chromeTag'))}</option>`,
   ];
   for (const m of LOCAL_TRANSLATION_MODELS) {
     if (enabled.has(m.id) || selectedWorkbenchEngine === m.id) {
       const st = allModelsStatus?.models[m.id];
       const tag =
         st?.state === 'ready'
-          ? '（已加载）'
+          ? t('engine.state.ready')
           : st?.state === 'loading'
-            ? '（加载中）'
+            ? t('engine.state.loading')
             : st?.state === 'downloading'
-              ? '（下载中）'
+              ? t('engine.state.downloading')
               : st?.cached
-                ? '（未加载）'
-                : '（未下载）';
-      opts.push(`<option value="${m.id}">${m.shortLabel}${tag}</option>`);
+                ? t('engine.state.cached')
+                : t('engine.state.missing');
+      opts.push(`<option value="${m.id}">${escapeHtml(engineName(m.id) + tag)}</option>`);
     }
   }
   sel.innerHTML = opts.join('');
@@ -111,16 +159,20 @@ function renderQuickPanel() {
   const btnReset = $('btn-domain-reset') as HTMLButtonElement;
 
   if (!currentPageHostname) {
-    label.textContent = '当前页面不支持域名规则';
+    label.textContent = t('quick.unsupported');
     btnAlways.disabled = true;
     btnNever.disabled = true;
     btnReset.disabled = true;
   } else {
     const policy = resolveDomainPolicy(currentPageHostname, settings);
     const text =
-      policy === 'always' ? '始终自动翻译' : policy === 'never' ? '永不自动翻译' : '默认手动';
-    const rule = currentSiteRuleName ? ` · 命中「${currentSiteRuleName}」规则` : '';
-    label.textContent = `${currentPageHostname}（${text}${rule}）`;
+      policy === 'always'
+        ? t('quick.policy.always')
+        : policy === 'never'
+          ? t('quick.policy.never')
+          : t('quick.policy.default');
+    const rule = currentSiteRuleName ? t('quick.matchedRule', { name: currentSiteRuleName }) : '';
+    label.textContent = t('quick.domainLabel', { host: currentPageHostname, policy: text, rule });
     btnAlways.disabled = false;
     btnNever.disabled = false;
     btnReset.disabled = policy === 'default';
@@ -128,32 +180,33 @@ function renderQuickPanel() {
 }
 
 function renderHistory() {
-  $('history-count').textContent = `共 ${history.length} 条本地记录`;
+  $('history-count').textContent = t('history.count', { n: history.length });
   const box = $('history-list');
   if (!history.length) {
-    box.innerHTML = '<div class="muted small">暂无翻译记录</div>';
+    box.innerHTML = `<div class="muted small">${escapeHtml(t('history.empty'))}</div>`;
     return;
   }
   box.innerHTML = '';
   for (const item of history) {
     const el = document.createElement('div');
     el.className = 'history-item';
-    const srcName = getLanguageDef(item.sourceLang).nameZh;
-    const tgtName = getLanguageDef(item.targetLang).nameZh;
+    const srcName = langName(item.sourceLang);
+    const tgtName = langName(item.targetLang);
     el.innerHTML = `
       <div class="history-src">${escapeHtml(item.sourceText)}</div>
       <div class="history-tgt">${escapeHtml(item.translatedText)}</div>
       <div class="history-meta">
-        <span>${srcName} → ${tgtName} · ${escapeHtml(getEngineDisplayName(item.engine))}</span>
-        <span>${item.durationMs} ms</span>
+        <span>${escapeHtml(srcName)} → ${escapeHtml(tgtName)} · ${escapeHtml(engineName(item.engine))}</span>
+        <span>${escapeHtml(String(item.durationMs))} ms</span>
       </div>
     `;
     el.addEventListener('click', () => {
       ($('input-source') as HTMLTextAreaElement).value = item.sourceText;
-      $('char-count').textContent = `${item.sourceText.length} 字`;
+      updateCharCount();
       setOutput(
         item.translatedText,
-        `${srcName} → ${tgtName} · ${getEngineDisplayName(item.engine)} · 历史记录`,
+        () =>
+          `${langName(item.sourceLang)} → ${langName(item.targetLang)} · ${engineName(item.engine)} · ${t('output.historyMeta')}`,
       );
       switchTab('translate');
     });
@@ -161,12 +214,85 @@ function renderHistory() {
   }
 }
 
-function setOutput(text: string, meta: string, isEmpty = false) {
+function setOutput(text: Text, meta: Text, isEmpty = false) {
+  outputState = { text, meta, isEmpty };
+  renderOutput();
+}
+
+function renderOutput() {
+  const { isEmpty } = outputState;
+  const text = resolveText(outputState.text);
   const outEl = $('output-text');
   outEl.textContent = text;
   outEl.classList.toggle('empty', isEmpty);
-  $('output-meta').textContent = meta;
+  $('output-meta').textContent = resolveText(outputState.meta);
   ($('btn-copy-output') as HTMLButtonElement).disabled = isEmpty || !text.trim();
+}
+
+function updateCharCount() {
+  const len = ($('input-source') as HTMLTextAreaElement).value.length;
+  $('char-count').textContent = t('input.charCount', { n: len });
+}
+
+function renderPageToggle() {
+  $('btn-toggle-page').textContent = pageTranslateActive ? t('top.restorePage') : t('top.togglePage');
+}
+
+function renderBench() {
+  if (!benchState) return;
+  const box = $('bench-results');
+  const { total, skipped, rows } = benchState;
+  const skippedNote = skipped.length
+    ? `<div class="muted small">${escapeHtml(
+        t('bench.skipped', {
+          models: skipped.map((id) => engineName(id)).join(t('bench.listSep')),
+        }),
+      )}</div>`
+    : '';
+  if (!rows.length) {
+    box.innerHTML = `<div class="muted small">${escapeHtml(t('bench.running', { n: total }))}</div>${skippedNote}`;
+    return;
+  }
+  box.innerHTML =
+    skippedNote +
+    rows
+      .map((r) => {
+        if (r.ok) {
+          const speed = r.tokensPerSec ? ` · ${r.tokensPerSec} tok/s` : '';
+          return `
+        <div class="bench-row">
+          <div class="bench-row-head">
+            <span>${escapeHtml(engineName(r.engine))}</span>
+            <span class="mono">${escapeHtml(String(r.durationMs))} ms${speed}</span>
+          </div>
+          <div class="bench-row-text">${escapeHtml(r.text)}</div>
+        </div>
+      `;
+        }
+        return `
+        <div class="bench-row">
+          <div class="bench-row-head"><span>${escapeHtml(engineName(r.engine))}</span><span>${escapeHtml(t('bench.failed'))}</span></div>
+          <div class="bench-row-text muted">${escapeHtml(r.text)}</div>
+        </div>
+      `;
+      })
+      .join('');
+}
+
+/** 按当前 settings.uiLocale 刷新全部界面文案。 */
+function applyLocale() {
+  locale = resolveLocale(settings.uiLocale);
+  document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
+  document.title = t('doc.title');
+  applyDomTranslations(document, t as (key: string) => string);
+  populateLanguageSelects();
+  renderEngineSelector();
+  renderQuickPanel();
+  renderHistory();
+  renderOutput();
+  renderPageToggle();
+  renderBench();
+  updateCharCount();
 }
 
 function setTranslatingUI(busy: boolean) {
@@ -196,21 +322,25 @@ function connectStreamPort() {
     if (!('requestId' in msg) || msg.requestId !== activeRequestId) return;
 
     if (msg.type === 'STREAM_CHUNK') {
-      setOutput(msg.accumulated, '正在本地生成...');
+      setOutput(msg.accumulated, () => t('output.generating'));
     } else if (msg.type === 'STREAM_DONE') {
       const r: TranslateResult = msg.result;
-      const srcName = getLanguageDef(r.detectedSourceLang).nameZh;
-      const tgtName = getLanguageDef(r.targetLang).nameZh;
       const speed = r.tokensPerSec ? ` · ${r.tokensPerSec} tok/s` : '';
       setOutput(
         r.translatedText,
-        `${srcName} → ${tgtName} · ${getEngineDisplayName(r.engine)} · ${r.durationMs} ms${speed}`,
+        () =>
+          `${langName(r.detectedSourceLang)} → ${langName(r.targetLang)} · ${engineName(r.engine)} · ${r.durationMs} ms${speed}`,
       );
       activeRequestId = null;
       setTranslatingUI(false);
       void refreshHistory();
     } else if (msg.type === 'STREAM_ERROR') {
-      setOutput(`翻译失败：${msg.error}`, '发生错误', true);
+      const rawError = msg.error;
+      setOutput(
+        () => t('output.failed', { error: localizeRuntimeText(rawError, locale) }),
+        () => t('output.errorMeta'),
+        true,
+      );
       activeRequestId = null;
       setTranslatingUI(false);
     }
@@ -246,8 +376,9 @@ async function refreshPageToggleState() {
     if (!isEmbedded) {
       const btn = $('btn-toggle-page') as HTMLButtonElement;
       btn.disabled = !state.supported;
-      btn.classList.toggle('active', Boolean(state.active));
-      btn.textContent = state.active ? '还原原文' : '翻译本页';
+      pageTranslateActive = Boolean(state.active);
+      btn.classList.toggle('active', pageTranslateActive);
+      renderPageToggle();
     }
   } catch {
     // ignore
@@ -263,7 +394,11 @@ function triggerWorkbenchTranslate() {
   const reqId = `panel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   activeRequestId = reqId;
   setTranslatingUI(true);
-  setOutput('正在翻译...', `${getEngineDisplayName(selectedWorkbenchEngine)} 本地推理中...`);
+  const engine = selectedWorkbenchEngine;
+  setOutput(
+    () => t('output.translating'),
+    () => t('output.inferring', { engine: engineName(engine) }),
+  );
 
   const msg: StreamPortClientMessage = {
     type: 'STREAM_TRANSLATE',
@@ -290,9 +425,23 @@ async function runBenchmarkComparison() {
   const box = $('bench-results');
   box.classList.remove('hidden');
 
-  const enginesToCompare: EngineId[] = ['chrome', ...settings.enabledLocalModels];
-  const rows: string[] = [];
-  box.innerHTML = `<div class="muted small">正在依次测试 ${enginesToCompare.length} 个已启用模型...</div>`;
+  try {
+    allModelsStatus = await sendBg<AllModelsStatus>({ type: 'MODEL_GET_ALL_STATUS' });
+  } catch {
+    // 沿用已有状态快照
+  }
+  // 只对比已下载/已加载的本地模型，未下载的跳过，避免对比时触发大体积下载
+  const isCached = (id: LocalTranslationModelId) => {
+    const st = allModelsStatus?.models[id];
+    return Boolean(st?.cached) || st?.state === 'ready';
+  };
+  const readyLocal = settings.enabledLocalModels.filter(isCached);
+  const skipped = settings.enabledLocalModels.filter((id) => !isCached(id));
+
+  const enginesToCompare: EngineId[] = ['chrome', ...readyLocal];
+  const state = { total: enginesToCompare.length, skipped, rows: [] as BenchRow[] };
+  benchState = state;
+  renderBench();
 
   for (const eng of enginesToCompare) {
     try {
@@ -309,25 +458,22 @@ async function runBenchmarkComparison() {
           saveHistory: false,
         },
       });
-      const speed = res.tokensPerSec ? ` · ${res.tokensPerSec} tok/s` : '';
-      rows.push(`
-        <div class="bench-row">
-          <div class="bench-row-head">
-            <span>${escapeHtml(getEngineDisplayName(eng))}</span>
-            <span class="mono">${res.durationMs} ms${speed}</span>
-          </div>
-          <div class="bench-row-text">${escapeHtml(res.translatedText)}</div>
-        </div>
-      `);
+      state.rows.push({
+        engine: eng,
+        ok: true,
+        durationMs: res.durationMs,
+        tokensPerSec: res.tokensPerSec,
+        text: res.translatedText,
+      });
     } catch (err) {
-      rows.push(`
-        <div class="bench-row">
-          <div class="bench-row-head"><span>${escapeHtml(getEngineDisplayName(eng))}</span><span>失败</span></div>
-          <div class="bench-row-text muted">${escapeHtml(err instanceof Error ? err.message : String(err))}</div>
-        </div>
-      `);
+      state.rows.push({
+        engine: eng,
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
     }
-    box.innerHTML = rows.join('');
+    // 若期间又发起了新一轮对比，旧一轮不再刷新界面
+    if (benchState === state) renderBench();
   }
 }
 
@@ -361,7 +507,7 @@ function bindEvents() {
       await sendBg({ type: 'TOGGLE_PAGE_TRANSLATE' });
       await refreshPageToggleState();
     } catch (err) {
-      setOutput(err instanceof Error ? err.message : String(err), '无法翻译当前页', true);
+      setOutput(err instanceof Error ? err.message : String(err), () => t('output.pageFailedMeta'), true);
     }
   });
 
@@ -389,9 +535,7 @@ function bindEvents() {
   });
 
   const inputEl = $('input-source') as HTMLTextAreaElement;
-  inputEl.addEventListener('input', () => {
-    $('char-count').textContent = `${inputEl.value.length} 字`;
-  });
+  inputEl.addEventListener('input', updateCharCount);
   inputEl.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
@@ -400,8 +544,12 @@ function bindEvents() {
   });
   $('btn-clear-input').addEventListener('click', () => {
     inputEl.value = '';
-    $('char-count').textContent = '0 字';
-    setOutput('译文将在此显示', '等待输入', true);
+    updateCharCount();
+    setOutput(
+      () => t('output.placeholder'),
+      () => t('output.waiting'),
+      true,
+    );
   });
   $('btn-translate').addEventListener('click', triggerWorkbenchTranslate);
   $('btn-abort').addEventListener('click', () => {
@@ -419,9 +567,9 @@ function bindEvents() {
     if (!text) return;
     await navigator.clipboard.writeText(text);
     const btn = $('btn-copy-output');
-    btn.textContent = '已复制';
+    btn.textContent = t('output.copied');
     setTimeout(() => {
-      btn.textContent = '复制';
+      btn.textContent = t('output.copy');
     }, 1200);
   });
 
@@ -429,15 +577,13 @@ function bindEvents() {
 
   // Quick domain controls
   const setDomainPolicy = async (policy: 'always' | 'never' | 'default') => {
-    if (!currentPageHostname) return;
     const host = normalizeDomain(currentPageHostname);
-    const always = (settings.alwaysTranslateDomains ?? []).filter((d) => normalizeDomain(d) !== host);
-    const never = (settings.neverTranslateDomains ?? []).filter((d) => normalizeDomain(d) !== host);
-    if (policy === 'always') always.push(host);
-    if (policy === 'never') never.push(host);
+    if (!host) return;
+    // 后台在写锁内读改写，只改本域名
     settings = await sendBg<InkTransSettings>({
-      type: 'UPDATE_SETTINGS',
-      patch: { alwaysTranslateDomains: always, neverTranslateDomains: never },
+      type: 'SET_DOMAIN_POLICY',
+      domain: host,
+      translate: policy,
     });
     renderQuickPanel();
   };
@@ -488,17 +634,31 @@ async function init() {
     history = state.history;
     selectedWorkbenchEngine = resolveEngineForScene(settings, 'panel');
 
-    renderEngineSelector();
-    renderQuickPanel();
-    renderHistory();
+    applyLocale();
     await refreshPageToggleState();
   } catch (err) {
+    applyLocale();
+    const error = err instanceof Error ? err.message : String(err);
     setOutput(
-      `初始化失败：${err instanceof Error ? err.message : String(err)}`,
-      '初始化异常',
+      () => t('output.initFailed', { error }),
+      () => t('output.initFailedMeta'),
       true,
     );
   }
+
+  // 设置页等其他入口改动设置后同步本地快照
+  chrome.storage.onChanged.addListener((changes, area) => {
+    const change = changes[STORAGE_KEYS.SETTINGS];
+    if (area !== 'local' || !change?.newValue) return;
+    const prevLocale = settings.uiLocale;
+    settings = mergeSettings(change.newValue as Partial<InkTransSettings>);
+    if (settings.uiLocale !== prevLocale) {
+      applyLocale();
+      return;
+    }
+    renderEngineSelector();
+    renderQuickPanel();
+  });
 }
 
 void init();

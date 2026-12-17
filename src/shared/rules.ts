@@ -96,20 +96,42 @@ export const CURATED_SITE_RULES: readonly SiteRule[] = [
   },
 ];
 
+/**
+ * 规范化域名规则或主机名：借助 URL 解析去协议/端口/路径/查询串，IDN 转 punycode，
+ * 去末尾点并小写。支持 `*.example.com` 通配（保留前缀）。无法解析时返回空串。
+ */
 export function normalizeDomain(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '')
-    .replace(/^www\./, '');
+  let input = raw.trim().toLowerCase();
+  let wildcard = false;
+  if (input.startsWith('*.')) {
+    wildcard = true;
+    input = input.slice(2);
+  }
+  if (!input) return '';
+  let host: string;
+  try {
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//.test(input) ? input : `http://${input}`;
+    host = new URL(withScheme).hostname.replace(/\.+$/, '');
+  } catch {
+    return '';
+  }
+  // 只接受常规主机名或 IPv6 字面量，空标签视为非法
+  const valid = /^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(host) || /^\[[0-9a-f:.]+\]$/.test(host);
+  if (!valid) return '';
+  return wildcard ? `*.${host}` : host;
 }
 
+/**
+ * 规则匹配：`example.com` 匹配自身及全部子域；`*.example.com` 仅匹配子域；
+ * 兼容旧版：`www.example.com` 额外匹配裸域 `example.com`，但不会误伤兄弟子域。
+ */
 export function domainMatchesPattern(hostname: string, pattern: string): boolean {
   const host = normalizeDomain(hostname);
   const pat = normalizeDomain(pattern);
-  if (!host || !pat) return false;
-  return host === pat || host.endsWith(`.${pat}`);
+  if (!host || !pat || host.startsWith('*.')) return false;
+  if (pat.startsWith('*.')) return host.endsWith(pat.slice(1));
+  if (host === pat || host.endsWith(`.${pat}`)) return true;
+  return pat.startsWith('www.') && host === pat.slice(4);
 }
 
 export function matchCuratedSiteRule(hostname: string): SiteRule | null {
@@ -230,22 +252,33 @@ export function disableLocalModelInSettings(
     'enabledLocalModels' | 'engine' | 'sceneEngines' | 'localModelId'
   >,
   modelId: LocalTranslationModelId,
+  cachedModelIds?: Iterable<LocalTranslationModelId>,
 ): Partial<InkTransSettings> {
   const remaining = settings.enabledLocalModels.filter((m) => m !== modelId);
-  const fallbackEngine: EngineId = remaining[0] ?? 'chrome';
-  const nextGlobal: EngineId = settings.engine === modelId ? fallbackEngine : settings.engine;
+  // 回退只选仍启用且已缓存的模型，避免触发未下载模型的下载；拿不到缓存信息时回退 Chrome
+  const cached = new Set(cachedModelIds ?? []);
+  const cachedFallback = remaining.find((m) => cached.has(m));
+  const patch: Partial<InkTransSettings> = { enabledLocalModels: remaining };
 
-  const nextScenes = { ...settings.sceneEngines };
-  for (const scene of Object.keys(nextScenes) as TranslateScene[]) {
-    if (nextScenes[scene] === modelId) {
-      nextScenes[scene] = 'inherit';
-    }
+  if (settings.engine === modelId) {
+    patch.engine = cachedFallback ?? 'chrome';
   }
 
-  return {
-    enabledLocalModels: remaining,
-    engine: nextGlobal,
-    sceneEngines: nextScenes,
-    localModelId: remaining[0] ?? 'hy-mt-1.8b',
-  };
+  // 只有指向被禁用模型的场景才改回跟随全局
+  if (Object.values(settings.sceneEngines).includes(modelId)) {
+    const nextScenes = { ...settings.sceneEngines };
+    for (const scene of Object.keys(nextScenes) as TranslateScene[]) {
+      if (nextScenes[scene] === modelId) {
+        nextScenes[scene] = 'inherit';
+      }
+    }
+    patch.sceneEngines = nextScenes;
+  }
+
+  // 无已缓存替代时保留原值，不改指向未下载的模型
+  if (settings.localModelId === modelId && cachedFallback) {
+    patch.localModelId = cachedFallback;
+  }
+
+  return patch;
 }

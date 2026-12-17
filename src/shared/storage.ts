@@ -22,6 +22,15 @@ export const MODEL_MIRRORS: Record<ModelMirrorId, { label: string; host: string 
   },
 };
 
+/**
+ * transformers.js 浏览器缓存键为镜像完整 URL：`{remoteHost}/{repoId}/resolve/main/{file}`。
+ * 判断“已缓存”必须按当前镜像前缀匹配，否则切换镜像后会误判已下载。
+ */
+export function buildModelCachePrefix(mirror: ModelMirrorId, repoId: string): string {
+  const host = MODEL_MIRRORS[mirror]?.host ?? MODEL_MIRRORS.huggingface.host;
+  return `${host.replace(/\/+$/, '')}/${repoId}/resolve/main/`;
+}
+
 export const STORAGE_KEYS = {
   SETTINGS: 'inktrans_settings',
   GLOSSARY: 'inktrans_glossary',
@@ -37,7 +46,8 @@ export const DEFAULT_SETTINGS: InkTransSettings = {
     subtitle: 'inherit',
     panel: 'inherit',
   },
-  enabledLocalModels: ['hy-mt-1.8b'],
+  // 默认不启用任何本地模型，避免回退或对比时静默触发 GB 级下载
+  enabledLocalModels: [],
   maxResidentModels: 2,
   sourceLang: 'auto',
   targetLang: 'zh',
@@ -130,20 +140,37 @@ export async function getSettings(): Promise<InkTransSettings> {
   return mergeSettings(data[STORAGE_KEYS.SETTINGS] as Partial<InkTransSettings> | undefined);
 }
 
-export async function saveSettings(
-  patch: Partial<InkTransSettings>,
-): Promise<InkTransSettings> {
-  const current = await getSettings();
-  const next = mergeSettings({
-    ...current,
-    ...patch,
-    sceneEngines: {
-      ...current.sceneEngines,
-      ...(patch.sceneEngines ?? {}),
-    },
-  });
-  await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: next });
+// 设置与历史均为读改写，模块内串行化，避免并发写入互相覆盖
+let writeChain: Promise<unknown> = Promise.resolve();
+
+function serializeWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const next = writeChain.catch(() => {}).then(fn);
+  writeChain = next.catch(() => {});
   return next;
+}
+
+/** 在写锁内基于最新设置计算补丁并保存。 */
+export function updateSettings(
+  mutate: (current: InkTransSettings) => Partial<InkTransSettings>,
+): Promise<InkTransSettings> {
+  return serializeWrite(async () => {
+    const current = await getSettings();
+    const patch = mutate(current);
+    const next = mergeSettings({
+      ...current,
+      ...patch,
+      sceneEngines: {
+        ...current.sceneEngines,
+        ...(patch.sceneEngines ?? {}),
+      },
+    });
+    await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: next });
+    return next;
+  });
+}
+
+export function saveSettings(patch: Partial<InkTransSettings>): Promise<InkTransSettings> {
+  return updateSettings(() => patch);
 }
 
 export async function getGlossary(): Promise<GlossaryEntry[]> {
@@ -152,9 +179,37 @@ export async function getGlossary(): Promise<GlossaryEntry[]> {
   return Array.isArray(raw) ? (raw as GlossaryEntry[]) : [];
 }
 
-export async function saveGlossary(entries: GlossaryEntry[]): Promise<GlossaryEntry[]> {
-  await chrome.storage.local.set({ [STORAGE_KEYS.GLOSSARY]: entries });
-  return entries;
+/** 整表替换（导入等场景）；与单条增删共用写锁，避免与并发的读改写交错。 */
+export function saveGlossary(entries: GlossaryEntry[]): Promise<GlossaryEntry[]> {
+  return serializeWrite(async () => {
+    await chrome.storage.local.set({ [STORAGE_KEYS.GLOSSARY]: entries });
+    return entries;
+  });
+}
+
+/** 在写锁内基于最新术语表计算新列表并保存。 */
+export function updateGlossary(
+  mutate: (current: GlossaryEntry[]) => GlossaryEntry[],
+): Promise<GlossaryEntry[]> {
+  return serializeWrite(async () => {
+    const next = mutate(await getGlossary());
+    await chrome.storage.local.set({ [STORAGE_KEYS.GLOSSARY]: next });
+    return next;
+  });
+}
+
+/**
+ * 插入或更新单条词条：同 id 原位替换；同原文（忽略大小写）的旧词条被新词条取代；
+ * 新 id 的词条置顶。
+ */
+export function upsertGlossaryEntry(list: GlossaryEntry[], entry: GlossaryEntry): GlossaryEntry[] {
+  const key = entry.source.toLowerCase();
+  const exists = list.some((g) => g.id === entry.id);
+  const next = list.flatMap((g) => {
+    if (g.id === entry.id) return [entry];
+    return g.source.toLowerCase() === key ? [] : [g];
+  });
+  return exists ? next : [entry, ...next];
 }
 
 export async function getHistory(): Promise<HistoryItem[]> {
@@ -163,21 +218,23 @@ export async function getHistory(): Promise<HistoryItem[]> {
   return Array.isArray(raw) ? (raw as HistoryItem[]) : [];
 }
 
-export async function appendHistory(item: HistoryItem): Promise<HistoryItem[]> {
-  const current = await getHistory();
-  const deduped = current.filter(
-    (h) =>
-      !(
-        h.sourceText === item.sourceText &&
-        h.targetLang === item.targetLang &&
-        h.engine === item.engine
-      ),
-  );
-  const next = [item, ...deduped].slice(0, MAX_HISTORY_ITEMS);
-  await chrome.storage.local.set({ [STORAGE_KEYS.HISTORY]: next });
-  return next;
+export function appendHistory(item: HistoryItem): Promise<HistoryItem[]> {
+  return serializeWrite(async () => {
+    const current = await getHistory();
+    const deduped = current.filter(
+      (h) =>
+        !(
+          h.sourceText === item.sourceText &&
+          h.targetLang === item.targetLang &&
+          h.engine === item.engine
+        ),
+    );
+    const next = [item, ...deduped].slice(0, MAX_HISTORY_ITEMS);
+    await chrome.storage.local.set({ [STORAGE_KEYS.HISTORY]: next });
+    return next;
+  });
 }
 
-export async function clearHistory(): Promise<void> {
-  await chrome.storage.local.set({ [STORAGE_KEYS.HISTORY]: [] });
+export function clearHistory(): Promise<void> {
+  return serializeWrite(() => chrome.storage.local.set({ [STORAGE_KEYS.HISTORY]: [] }));
 }

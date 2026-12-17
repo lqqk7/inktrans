@@ -16,6 +16,13 @@ import type {
 export type RuntimeMessage =
   | { type: 'GET_STATE' }
   | { type: 'UPDATE_SETTINGS'; patch: Partial<InkTransSettings> }
+  // 内容脚本可用的窄接口：在后台对单个域名做读改写，content 只能改当前页面所在域名
+  | {
+      type: 'SET_DOMAIN_POLICY';
+      domain: string;
+      translate?: 'always' | 'never' | 'default';
+      selectionDisabled?: boolean;
+    }
   | { type: 'TRANSLATE'; payload: TranslateRequest }
   | { type: 'DETECT_LANGUAGE'; text: string }
   | { type: 'MODEL_GET_STATUS'; localModelId?: LocalTranslationModelId }
@@ -35,7 +42,10 @@ export type RuntimeMessage =
   | { type: 'KOKORO_UNLOAD' }
   | { type: 'KOKORO_CLEAR_CACHE' }
   | { type: 'GET_GLOSSARY' }
+  // 整表替换，仅用于导入等场景；日常增删改用下面的单条消息，避免覆盖其他页面的改动
   | { type: 'SAVE_GLOSSARY'; entries: GlossaryEntry[] }
+  | { type: 'GLOSSARY_UPSERT'; entry: GlossaryEntry }
+  | { type: 'GLOSSARY_DELETE'; id: string }
   | { type: 'GET_HISTORY' }
   | { type: 'CLEAR_HISTORY' }
   | { type: 'OPEN_OPTIONS_PAGE'; section?: string }
@@ -74,6 +84,8 @@ export type RuntimeMessage =
       modelDtype: InkTransSettings['modelDtype'];
       maxResidentModels: number;
       autoUnloadMinutes: number;
+      // 仅在当前镜像下已缓存时加载，绝不触发下载（启动恢复用）
+      onlyIfCached?: boolean;
     }
   | {
       type: 'OFFSCREEN_MODEL_UNLOAD';
@@ -98,6 +110,7 @@ export type RuntimeMessage =
       target: 'offscreen';
       mirror: ModelMirrorId;
       voice: string;
+      onlyIfCached?: boolean;
     }
   | {
       type: 'OFFSCREEN_KOKORO_SPEAK';

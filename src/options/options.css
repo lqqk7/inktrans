@@ -154,6 +154,28 @@ html, body {
   gap: 10px;
 }
 
+.ui-lang-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.ui-lang-field label {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ui-lang-field select {
+  width: auto;
+  min-width: 0;
+  flex: 0 1 auto;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
 .hw-card {
   background: var(--surface);
   border: 1px solid var(--border);

@@ -33,16 +33,27 @@ export const LANGUAGE_MAP = new Map<string, LanguageDef>(
   LANGUAGES.map((lang) => [lang.code, lang]),
 );
 
+// 仅接受 BCP-47 形式的语言标签，其余一律视为未知
+const BCP47_RE = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i;
+
 export function normalizeLangCode(raw: string | undefined | null): string {
   if (!raw || raw === 'auto') return 'auto';
-  const lower = raw.trim().toLowerCase();
-  if (lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-hant') return 'zh-Hant';
-  if (lower.startsWith('zh')) return 'zh';
-  const base = lower.split('-')[0];
-  return LANGUAGE_MAP.has(base) ? base : base;
+  const lower = raw.trim().toLowerCase().replaceAll('_', '-');
+  if (!BCP47_RE.test(lower)) return 'auto';
+  const subtags = lower.split('-');
+  const base = subtags[0];
+  if (base === 'zh') {
+    // 繁体：显式 Hant 脚本，或台港澳地区且未显式标注 Hans
+    if (subtags.includes('hant')) return 'zh-Hant';
+    if (subtags.includes('hans')) return 'zh';
+    if (subtags.some((t) => t === 'tw' || t === 'hk' || t === 'mo')) return 'zh-Hant';
+    return 'zh';
+  }
+  return base;
 }
 
 export function getLanguageDef(code: string): LanguageDef {
+  // 未知代码已被规范为 BCP-47 字符集或 'auto'，直接作展示名是安全的
   const normalized = normalizeLangCode(code);
   return (
     LANGUAGE_MAP.get(normalized) ?? {
@@ -114,4 +125,10 @@ export function shouldSkipTranslation(text: string): boolean {
     return true;
   }
   return false;
+}
+
+/** 按界面语言取语言显示名。 */
+export function languageDisplayName(code: string, locale: 'zh' | 'en'): string {
+  const def = getLanguageDef(code);
+  return locale === 'en' ? def.nameEn : def.nameZh;
 }

@@ -1,12 +1,12 @@
+import { localizeRuntimeText } from '../i18n/runtime.js';
+import { contentLocale, engineName, langName, t } from '../i18n/content.js';
 import {
-  getLanguageDef,
   heuristicDetectLanguage,
   LANGUAGES,
   shouldSkipTranslation,
 } from '../shared/languages.js';
 import type { StreamPortClientMessage, StreamPortServerMessage } from '../shared/messages.js';
 import {
-  getEngineDisplayName,
   isLocalModelId,
   LOCAL_TRANSLATION_MODELS,
 } from '../shared/models.js';
@@ -15,7 +15,7 @@ import {
   normalizeDomain,
   resolveEngineForScene,
 } from '../shared/rules.js';
-import type { EngineId, InkTransSettings } from '../shared/types.js';
+import type { EngineId, InkTransSettings, LocalTranslationModelId } from '../shared/types.js';
 
 const HOST_ID = 'inktrans-shadow-host';
 
@@ -55,6 +55,14 @@ export class SelectionPopup {
   private currentTargetLang: string;
   private anchorRect = { left: 0, top: 0, bottom: 0, width: 0 };
   private isSpeaking = false;
+  // 朗读令牌：停止或开始新朗读时递增，迟到的回调据此作废
+  private speakToken = 0;
+  private hintEl: HTMLDivElement | null = null;
+  private hintTimer: ReturnType<typeof setTimeout> | null = null;
+  private appliedLocale = contentLocale();
+  // 卡片底栏与正文状态文案的渲染函数，界面语言变化时重新执行；正文为译文时为 null
+  private metaRender: (() => string) | null = null;
+  private bodyRender: (() => string) | null = null;
 
   constructor(settings: InkTransSettings, callbacks: SelectionPopupCallbacks) {
     this.settings = settings;
@@ -70,6 +78,94 @@ export class SelectionPopup {
     this.currentTargetLang = next.targetLang;
     if (!this.isSelectionEnabledHere()) {
       this.hideAll();
+    }
+    if (this.appliedLocale !== contentLocale()) this.applyLocale();
+  }
+
+  // 界面语言变化时逐项刷新已构建界面的文案，不中断进行中的翻译与朗读
+  private applyLocale() {
+    this.appliedLocale = contentLocale();
+    if (!this.bar || !this.moreMenu || !this.card) return;
+    const setTitle = (root: ParentNode, selector: string, text: string) => {
+      const el = root.querySelector<HTMLElement>(selector);
+      if (el) el.title = text;
+    };
+    const setText = (root: ParentNode, selector: string, text: string) => {
+      const el = root.querySelector<HTMLElement>(selector);
+      if (el) el.textContent = text;
+    };
+    setTitle(this.bar, '.btn-translate-fast', t('bar.fast'));
+    this.bar.querySelector<HTMLImageElement>('.btn-translate-fast img')?.setAttribute('alt', t('brand.name'));
+    setTitle(this.bar, '.btn-translate-main', t('bar.translate'));
+    setTitle(this.bar, '.btn-translate-hymt', t('bar.localModel'));
+    setTitle(this.bar, '.btn-speak', t('bar.speak'));
+    setTitle(this.bar, '.btn-copy-src', t('bar.copy'));
+    setTitle(this.bar, '.btn-more', t('bar.more'));
+
+    setText(this.moreMenu, '.item-chrome', t('menu.chrome'));
+    setText(this.moreMenu, '.item-hymt', t('menu.localModel'));
+    setText(this.moreMenu, '.item-page', t('menu.togglePage'));
+    setText(this.moreMenu, '.item-panel', t('menu.openPanel'));
+    setText(this.moreMenu, '.item-options', t('menu.openOptions'));
+    setText(this.moreMenu, '.item-disable-site', t('menu.hideOnSite'));
+
+    const brand = this.card.querySelector<HTMLElement>('.brand-tag');
+    if (brand?.lastChild) brand.lastChild.textContent = t('brand.name');
+    brand?.querySelector('img')?.setAttribute('alt', t('brand.name'));
+    setTitle(this.card, '.close-btn', t('card.close'));
+    setText(this.card, '.btn-open-settings', t('card.openSettings'));
+    setText(this.card, '.btn-retry', t('card.retry'));
+    setText(this.card, '.btn-copy', t('card.copy'));
+    this.card.querySelectorAll<HTMLOptionElement>('.sel-engine option').forEach((opt) => {
+      opt.textContent = engineName(opt.value);
+    });
+    this.card.querySelectorAll<HTMLOptionElement>('.sel-lang option').forEach((opt) => {
+      opt.textContent = langName(opt.value);
+    });
+    this.setSpeakingUi(this.isSpeaking);
+    const meta = this.card.querySelector('.meta');
+    if (meta && this.metaRender) meta.textContent = this.metaRender();
+    const body = this.card.querySelector('.result-body');
+    if (body && this.bodyRender) body.textContent = this.bodyRender();
+  }
+
+  private setMeta(render: () => string) {
+    this.metaRender = render;
+    const meta = this.card?.querySelector('.meta');
+    if (meta) meta.textContent = render();
+  }
+
+  private setBodyStatus(render: () => string, isError: boolean) {
+    this.bodyRender = render;
+    const body = this.card?.querySelector('.result-body');
+    if (!body) return;
+    body.classList.toggle('error', isError);
+    body.textContent = render();
+  }
+
+  private setBodyResult(text: string) {
+    this.bodyRender = null;
+    const body = this.card?.querySelector('.result-body');
+    if (!body) return;
+    body.classList.remove('error');
+    body.textContent = text;
+  }
+
+  // 扩展更新/重载后旧内容脚本的 chrome.runtime 失效
+  private isContextValid(): boolean {
+    try {
+      return Boolean(chrome.runtime?.id);
+    } catch {
+      return false;
+    }
+  }
+
+  // 同步异常（如 Extension context invalidated）统一转为 rejected Promise
+  private sendRuntimeMessage<R = unknown>(message: unknown): Promise<R> {
+    try {
+      return chrome.runtime.sendMessage(message) as Promise<R>;
+    } catch (err) {
+      return Promise.reject(err);
     }
   }
 
@@ -339,6 +435,19 @@ export class SelectionPopup {
         color: #ff9d8a;
       }
 
+      .hint {
+        position: absolute;
+        pointer-events: none;
+        display: none;
+        padding: 5px 10px;
+        border-radius: 8px;
+        background: #1b1e24;
+        color: #f0eee8;
+        border: 1px solid rgba(255, 255, 255, 0.13);
+        font-size: 12px;
+        white-space: nowrap;
+      }
+
       @media (prefers-color-scheme: light) {
         .bar, .more-menu {
           background: #faf8f3;
@@ -388,36 +497,36 @@ export class SelectionPopup {
       e.stopPropagation();
     });
     this.bar.innerHTML = `
-      <button class="bar-btn brand-btn btn-translate-fast" type="button" title="墨译快速翻译">
-        <img src="${iconUrl}" alt="墨译" />
+      <button class="bar-btn brand-btn btn-translate-fast" type="button" title="${t('bar.fast')}">
+        <img src="${iconUrl}" alt="${t('brand.name')}" />
       </button>
       <span class="bar-sep"></span>
-      <button class="bar-btn btn-translate-main" type="button" title="翻译选中文本">
+      <button class="bar-btn btn-translate-main" type="button" title="${t('bar.translate')}">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
           <path d="M3 5.5h8M7 3.5v2M9.5 5.5c-.6 3.1-2.7 5.7-5.8 7.2M4.8 8.3c1.1 1.6 2.6 3.1 4.6 4.2"/>
           <path d="M11.5 16.5l2.8-7.5 2.8 7.5M12.4 14.1h3.8"/>
         </svg>
       </button>
-      <button class="bar-btn hymt-btn btn-translate-hymt" type="button" title="混元 1.8B 本地精翻 (WebGPU)">
+      <button class="bar-btn hymt-btn btn-translate-hymt" type="button" title="${t('bar.localModel')}">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
           <path d="M10 2.6l1.7 4.4 4.4 1.7-4.4 1.7L10 14.8l-1.7-4.4-4.4-1.7 4.4-1.7L10 2.6z"/>
           <path d="M15.4 13.8l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z"/>
         </svg>
       </button>
-      <button class="bar-btn btn-speak" type="button" title="离线朗读选中文本">
+      <button class="bar-btn btn-speak" type="button" title="${t('bar.speak')}">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
           <path d="M3.5 8h3l4-3.5v11L6.5 12h-3a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/>
           <path d="M13.5 7.2a4 4 0 0 1 0 5.6M15.8 5a7 7 0 0 1 0 10"/>
         </svg>
       </button>
-      <button class="bar-btn btn-copy-src" type="button" title="复制选中文本">
+      <button class="bar-btn btn-copy-src" type="button" title="${t('bar.copy')}">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
           <rect x="7" y="7" width="9.5" height="9.5" rx="2"/>
           <path d="M13 7V5.2A1.7 1.7 0 0 0 11.3 3.5H5.2A1.7 1.7 0 0 0 3.5 5.2v6.1A1.7 1.7 0 0 0 5.2 13H7"/>
         </svg>
       </button>
       <span class="bar-sep"></span>
-      <button class="bar-btn btn-more" type="button" title="更多操作">
+      <button class="bar-btn btn-more" type="button" title="${t('bar.more')}">
         <svg viewBox="0 0 20 20" fill="currentColor">
           <circle cx="10" cy="4.8" r="1.4"/>
           <circle cx="10" cy="10" r="1.4"/>
@@ -434,14 +543,14 @@ export class SelectionPopup {
       e.stopPropagation();
     });
     this.moreMenu.innerHTML = `
-      <button class="menu-item item-chrome" type="button">用 Chrome 原生快翻</button>
-      <button class="menu-item item-hymt" type="button">用混元 1.8B 本地精翻</button>
+      <button class="menu-item item-chrome" type="button">${t('menu.chrome')}</button>
+      <button class="menu-item item-hymt" type="button">${t('menu.localModel')}</button>
       <div class="menu-sep"></div>
-      <button class="menu-item item-page" type="button">翻译 / 还原当前网页</button>
-      <button class="menu-item item-panel" type="button">打开墨译翻译浮窗</button>
-      <button class="menu-item item-options" type="button">打开设置与模型中心</button>
+      <button class="menu-item item-page" type="button">${t('menu.togglePage')}</button>
+      <button class="menu-item item-panel" type="button">${t('menu.openPanel')}</button>
+      <button class="menu-item item-options" type="button">${t('menu.openOptions')}</button>
       <div class="menu-sep"></div>
-      <button class="menu-item danger item-disable-site" type="button">在此网站隐藏划词条</button>
+      <button class="menu-item danger item-disable-site" type="button">${t('menu.hideOnSite')}</button>
     `;
 
     // Bind pill bar actions
@@ -454,8 +563,7 @@ export class SelectionPopup {
       this.openCardAndTranslate();
     });
     this.bar.querySelector('.btn-translate-hymt')!.addEventListener('click', () => {
-      this.currentEngine = this.settings.enabledLocalModels[0] ?? 'hy-mt-1.8b';
-      this.openCardAndTranslate();
+      this.translateWithLocalModel();
     });
     this.bar.querySelector('.btn-speak')!.addEventListener('click', () => {
       this.toggleSpeak(this.selectedText);
@@ -487,8 +595,7 @@ export class SelectionPopup {
       this.openCardAndTranslate();
     });
     this.moreMenu.querySelector('.item-hymt')!.addEventListener('click', () => {
-      this.currentEngine = 'hy-mt-1.8b';
-      this.openCardAndTranslate();
+      this.translateWithLocalModel('hy-mt-1.8b');
     });
     this.moreMenu.querySelector('.item-page')!.addEventListener('click', () => {
       this.hideAll();
@@ -500,18 +607,17 @@ export class SelectionPopup {
     });
     this.moreMenu.querySelector('.item-options')!.addEventListener('click', () => {
       this.hideAll();
-      chrome.runtime.sendMessage({ type: 'OPEN_OPTIONS_PAGE', section: 'models' }).catch(() => {});
+      this.sendRuntimeMessage({ type: 'OPEN_OPTIONS_PAGE', section: 'models' }).catch(() => {});
     });
     this.moreMenu.querySelector('.item-disable-site')!.addEventListener('click', async () => {
       const host = normalizeDomain(location.hostname);
       if (host) {
-        const nextList = Array.from(
-          new Set([...(this.settings.selectionDisabledDomains ?? []), host]),
-        );
-        await chrome.runtime.sendMessage({
-          type: 'UPDATE_SETTINGS',
-          patch: { selectionDisabledDomains: nextList },
-        });
+        // 内容脚本只能经窄消息修改本站策略
+        await this.sendRuntimeMessage({
+          type: 'SET_DOMAIN_POLICY',
+          domain: host,
+          selectionDisabled: true,
+        }).catch(() => {});
       }
       this.hideAll();
     });
@@ -522,35 +628,40 @@ export class SelectionPopup {
     this.card.addEventListener('mousedown', (e) => e.stopPropagation());
 
     const langOptions = LANGUAGES.map(
-      (l) => `<option value="${l.code}">${l.nameZh}</option>`,
+      (l) => `<option value="${l.code}">${langName(l.code)}</option>`,
     ).join('');
 
     this.card.innerHTML = `
       <div class="card-head">
-        <span class="brand-tag"><img src="${iconUrl}" alt="墨译" />墨译</span>
+        <span class="brand-tag"><img src="${iconUrl}" alt="${t('brand.name')}" />${t('brand.name')}</span>
         <div class="head-controls">
           <select class="sel-engine">
-            <option value="chrome">Chrome 原生</option>
-            <option value="hy-mt">混元 1.8B</option>
+            <option value="chrome">${engineName('chrome')}</option>
+            <option value="hy-mt">${engineName('hy-mt')}</option>
           </select>
           <select class="sel-lang">${langOptions}</select>
-          <button class="close-btn" title="关闭 (Esc)">✕</button>
+          <button class="close-btn" title="${t('card.close')}">✕</button>
         </div>
       </div>
       <div class="src-preview"></div>
       <div class="result-body"></div>
       <div class="card-foot">
-        <span class="meta">就绪</span>
+        <span class="meta">${t('card.ready')}</span>
         <div class="foot-actions">
-          <button class="mini-btn btn-card-speak">朗读</button>
-          <button class="mini-btn btn-retry">重译</button>
-          <button class="mini-btn btn-copy">复制</button>
+          <button class="mini-btn btn-open-settings" style="display:none">${t('card.openSettings')}</button>
+          <button class="mini-btn btn-card-speak">${t('card.speak')}</button>
+          <button class="mini-btn btn-retry">${t('card.retry')}</button>
+          <button class="mini-btn btn-copy">${t('card.copy')}</button>
         </div>
       </div>
     `;
 
     this.card.querySelector('.close-btn')!.addEventListener('click', () => this.hideAll());
     this.card.querySelector('.btn-retry')!.addEventListener('click', () => this.runStreamTranslate());
+    this.card.querySelector('.btn-open-settings')!.addEventListener('click', () => {
+      this.hideAll();
+      this.sendRuntimeMessage({ type: 'OPEN_OPTIONS_PAGE', section: 'models' }).catch(() => {});
+    });
     this.card.querySelector('.btn-card-speak')!.addEventListener('click', () => {
       this.toggleSpeak(this.selectedText);
     });
@@ -559,9 +670,9 @@ export class SelectionPopup {
       if (!text) return;
       await navigator.clipboard.writeText(text);
       const btn = this.card!.querySelector('.btn-copy')!;
-      btn.textContent = '已复制';
+      btn.textContent = t('card.copied');
       setTimeout(() => {
-        btn.textContent = '复制';
+        btn.textContent = t('card.copy');
       }, 1200);
     });
 
@@ -580,95 +691,149 @@ export class SelectionPopup {
     this.shadow.appendChild(style);
     this.shadow.appendChild(this.bar);
     this.shadow.appendChild(this.moreMenu);
+    this.hintEl = document.createElement('div');
+    this.hintEl.className = 'hint';
+
     this.shadow.appendChild(this.card);
+    this.shadow.appendChild(this.hintEl);
     document.documentElement.appendChild(this.host);
   }
 
-  private pickBestSystemVoice(langTag: string): SpeechSynthesisVoice | null {
-    const voices = window.speechSynthesis.getVoices();
-    if (!voices.length) return null;
+  // 只选本地系统音色（localService），避免在线音色把文本发往服务器
+  private async pickLocalSystemVoice(langTag: string): Promise<SpeechSynthesisVoice | null> {
+    let voices = window.speechSynthesis.getVoices();
+    if (!voices.length) {
+      // Chrome 首次调用时音色列表可能尚未加载
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          window.speechSynthesis.removeEventListener('voiceschanged', done);
+          resolve();
+        };
+        window.speechSynthesis.addEventListener('voiceschanged', done);
+        setTimeout(done, 800);
+      });
+      voices = window.speechSynthesis.getVoices();
+    }
     const prefix = langTag.toLowerCase().split('-')[0];
-    const matched = voices.filter((v) => v.lang.toLowerCase().startsWith(prefix));
+    const matched = voices.filter(
+      (v) => v.localService === true && v.lang.toLowerCase().replace('_', '-').startsWith(prefix),
+    );
     if (!matched.length) return null;
     const score = (v: SpeechSynthesisVoice) => {
       let s = 0;
-      if (v.localService) s += 10;
-      if (/premium|enhanced|siri|natural|neural/i.test(v.name)) s += 20;
+      if (/premium|enhanced|siri/i.test(v.name)) s += 20;
       if (v.lang.toLowerCase() === langTag.toLowerCase()) s += 5;
       return s;
     };
     return matched.sort((a, b) => score(b) - score(a))[0] ?? null;
   }
 
-  private speakWithSystem(text: string, detected: string) {
-    if (typeof window.speechSynthesis === 'undefined') return;
-    const speakBtn = this.bar?.querySelector<HTMLButtonElement>('.btn-speak');
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text.slice(0, 600));
-    const langTag = TTS_LANG_MAP[detected] ?? 'en-US';
-    utter.lang = langTag;
-    utter.rate = Math.min(1.5, Math.max(0.7, this.settings.ttsSpeed || 1.0));
-    const bestVoice = this.pickBestSystemVoice(langTag);
-    if (bestVoice) utter.voice = bestVoice;
+  private setSpeakingUi(speaking: boolean) {
+    this.isSpeaking = speaking;
+    this.bar?.querySelector<HTMLButtonElement>('.btn-speak')?.classList.toggle('active', speaking);
+    const cardBtn = this.card?.querySelector<HTMLButtonElement>('.btn-card-speak');
+    if (cardBtn) cardBtn.textContent = speaking ? t('card.stopSpeak') : t('card.speak');
+  }
 
+  private stopSpeaking() {
+    this.speakToken += 1;
+    this.setSpeakingUi(false);
+    this.sendRuntimeMessage({ type: 'KOKORO_STOP' }).catch(() => {});
+    if (typeof window.speechSynthesis !== 'undefined') {
+      window.speechSynthesis.cancel();
+    }
+  }
+
+  private showHint(render: () => string) {
+    // 卡片可见时写到卡片底栏，否则在划词条下方短暂提示
+    if (this.card && this.card.style.display === 'block') {
+      this.setMeta(render);
+      return;
+    }
+    if (!this.hintEl || !this.bar) return;
+    this.hintEl.textContent = render();
+    this.hintEl.style.left = this.bar.style.left;
+    this.hintEl.style.top = `${(parseFloat(this.bar.style.top) || 0) + 42}px`;
+    this.hintEl.style.display = 'block';
+    if (this.hintTimer) clearTimeout(this.hintTimer);
+    this.hintTimer = setTimeout(() => {
+      if (this.hintEl) this.hintEl.style.display = 'none';
+    }, 2000);
+  }
+
+  private async speakWithSystem(text: string, detected: string, token: number) {
+    if (typeof window.speechSynthesis === 'undefined') {
+      this.setSpeakingUi(false);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const langTag = TTS_LANG_MAP[detected] ?? 'en-US';
+    const localVoice = await this.pickLocalSystemVoice(langTag);
+    if (token !== this.speakToken) return;
+    if (!localVoice) {
+      this.setSpeakingUi(false);
+      this.showHint(() => t('speak.noLocalVoice'));
+      return;
+    }
+
+    const utter = new SpeechSynthesisUtterance(text.slice(0, 600));
+    utter.lang = localVoice.lang || langTag;
+    utter.voice = localVoice;
+    utter.rate = Math.min(1.5, Math.max(0.7, this.settings.ttsSpeed || 1.0));
     utter.onstart = () => {
-      this.isSpeaking = true;
-      speakBtn?.classList.add('active');
+      if (token === this.speakToken) this.setSpeakingUi(true);
     };
     utter.onend = () => {
-      this.isSpeaking = false;
-      speakBtn?.classList.remove('active');
+      if (token === this.speakToken) this.setSpeakingUi(false);
     };
     utter.onerror = () => {
-      this.isSpeaking = false;
-      speakBtn?.classList.remove('active');
+      if (token === this.speakToken) this.setSpeakingUi(false);
     };
+    this.setSpeakingUi(true);
     window.speechSynthesis.speak(utter);
   }
 
   private toggleSpeak(text: string) {
     if (!text) return;
-    const speakBtn = this.bar?.querySelector<HTMLButtonElement>('.btn-speak');
 
     if (this.isSpeaking) {
-      this.isSpeaking = false;
-      speakBtn?.classList.remove('active');
-      chrome.runtime.sendMessage({ type: 'KOKORO_STOP' }).catch(() => {});
-      if (typeof window.speechSynthesis !== 'undefined') {
-        window.speechSynthesis.cancel();
-      }
+      this.stopSpeaking();
       return;
     }
 
+    const token = ++this.speakToken;
     const detected = heuristicDetectLanguage(text);
     const useKokoro = this.settings.ttsEngine !== 'system' && detected === 'en';
 
     if (useKokoro) {
-      this.isSpeaking = true;
-      speakBtn?.classList.add('active');
-      chrome.runtime
-        .sendMessage({
-          type: 'KOKORO_SPEAK',
-          text: text.slice(0, 600),
-          voice: this.settings.kokoroVoice,
-          speed: this.settings.ttsSpeed,
-        })
-        .then((resp: { ok?: boolean } | undefined) => {
+      this.setSpeakingUi(true);
+      // 后台在播放结束后才 resolve，因此成功返回即表示朗读已自然结束
+      this.sendRuntimeMessage<{ ok?: boolean } | undefined>({
+        type: 'KOKORO_SPEAK',
+        text: text.slice(0, 600),
+        voice: this.settings.kokoroVoice,
+        speed: this.settings.ttsSpeed,
+      })
+        .then((resp) => {
+          if (token !== this.speakToken) return;
+          this.setSpeakingUi(false);
           if (!resp?.ok) {
-            this.isSpeaking = false;
-            speakBtn?.classList.remove('active');
-            this.speakWithSystem(text, detected);
+            void this.speakWithSystem(text, detected, token);
           }
         })
         .catch(() => {
-          this.isSpeaking = false;
-          speakBtn?.classList.remove('active');
-          this.speakWithSystem(text, detected);
+          if (token !== this.speakToken) return;
+          this.setSpeakingUi(false);
+          if (this.isContextValid()) {
+            void this.speakWithSystem(text, detected, token);
+          } else {
+            this.showHint(() => t('common.extensionUpdated'));
+          }
         });
       return;
     }
 
-    this.speakWithSystem(text, detected);
+    void this.speakWithSystem(text, detected, token);
   }
 
   private toggleMoreMenu() {
@@ -694,6 +859,8 @@ export class SelectionPopup {
   private bindGlobalListeners() {
     document.addEventListener('mouseup', (e) => {
       if (!this.isSelectionEnabledHere()) return;
+      // 扩展已更新/重载，旧脚本不再显示划词条
+      if (!this.isContextValid()) return;
       if (this.host && e.composedPath().includes(this.host)) return;
 
       setTimeout(() => {
@@ -754,7 +921,43 @@ export class SelectionPopup {
     this.bar.style.display = 'inline-flex';
   }
 
-  private openCardAndTranslate() {
+  // 只使用已启用的本地模型；未启用任何本地模型时不发起翻译（避免静默触发大模型下载）
+  private translateWithLocalModel(preferred?: LocalTranslationModelId) {
+    const enabled = (this.settings.enabledLocalModels ?? []).filter((id) => isLocalModelId(id));
+    const model = preferred && enabled.includes(preferred) ? preferred : enabled[0];
+    if (!model) {
+      this.abortActiveRequest();
+      this.openCardAndTranslate(false);
+      this.showCardError(() => t('card.noLocalModel'));
+      this.setOpenSettingsVisible(true);
+      return;
+    }
+    this.currentEngine = model;
+    this.openCardAndTranslate();
+  }
+
+  private abortActiveRequest() {
+    if (this.activeRequestId && this.port) {
+      try {
+        this.port.postMessage({
+          type: 'STREAM_ABORT',
+          requestId: this.activeRequestId,
+        } satisfies StreamPortClientMessage);
+      } catch {
+        // ignore
+      }
+    }
+    this.activeRequestId = null;
+  }
+
+  private setOpenSettingsVisible(visible: boolean) {
+    const btn = this.card?.querySelector<HTMLButtonElement>('.btn-open-settings');
+    if (btn) btn.style.display = visible ? '' : 'none';
+  }
+
+  private openCardAndTranslate(translate = true) {
+    // 宿主未创建且上下文失效时无法构建卡片（getURL 会抛错）
+    if (!this.host && !this.isContextValid()) return;
     this.ensureShadowHost();
     if (!this.card || !this.bar || !this.moreMenu) return;
 
@@ -763,11 +966,11 @@ export class SelectionPopup {
 
     const engineSel = this.card.querySelector<HTMLSelectElement>('.sel-engine')!;
     const langSel = this.card.querySelector<HTMLSelectElement>('.sel-lang')!;
-    const enabled = new Set(this.settings.enabledLocalModels ?? ['hy-mt-1.8b']);
-    const engineOpts: string[] = ['<option value="chrome">Chrome 原生</option>'];
+    const enabled = new Set<string>(this.settings.enabledLocalModels ?? []);
+    const engineOpts: string[] = [`<option value="chrome">${engineName('chrome')}</option>`];
     for (const m of LOCAL_TRANSLATION_MODELS) {
       if (enabled.has(m.id) || this.currentEngine === m.id) {
-        engineOpts.push(`<option value="${m.id}">${m.shortLabel}</option>`);
+        engineOpts.push(`<option value="${m.id}">${engineName(m.id)}</option>`);
       }
     }
     engineSel.innerHTML = engineOpts.join('');
@@ -786,101 +989,119 @@ export class SelectionPopup {
     this.card.style.top = `${top}px`;
     this.card.style.display = 'block';
 
-    this.runStreamTranslate();
+    if (translate) this.runStreamTranslate();
+  }
+
+  private showCardError(render: () => string) {
+    if (!this.card) return;
+    this.setBodyStatus(render, true);
+    this.setMeta(() => t('card.error'));
   }
 
   private ensurePort(): chrome.runtime.Port {
     if (this.port) return this.port;
-    this.port = chrome.runtime.connect({ name: 'inktrans-stream' });
-    this.port.onMessage.addListener((msg: StreamPortServerMessage) => {
+    const port = chrome.runtime.connect({ name: 'inktrans-stream' });
+    this.port = port;
+    port.onMessage.addListener((msg: StreamPortServerMessage) => {
+      // 已完成的 requestId 会被置空，重复到达的 STREAM_DONE 在此被忽略（幂等）
       if (!this.card || !('requestId' in msg) || msg.requestId !== this.activeRequestId) return;
-      const body = this.card.querySelector('.result-body')!;
-      const meta = this.card.querySelector('.meta')!;
-
       if (msg.type === 'STREAM_CHUNK') {
-        body.classList.remove('error');
-        body.textContent = msg.accumulated;
-        meta.textContent = '生成中...';
+        this.setBodyResult(msg.accumulated);
+        this.setMeta(() => t('card.generating'));
       } else if (msg.type === 'STREAM_DONE') {
-        body.classList.remove('error');
-        body.textContent = msg.result.translatedText;
-        const srcName = getLanguageDef(msg.result.detectedSourceLang).nameZh;
-        const tgtName = getLanguageDef(msg.result.targetLang).nameZh;
-        const speed = msg.result.tokensPerSec ? ` · ${msg.result.tokensPerSec} tok/s` : '';
-        meta.textContent = `${srcName}→${tgtName} · ${msg.result.durationMs}ms${speed}`;
+        this.setBodyResult(msg.result.translatedText);
+        const { detectedSourceLang, targetLang, durationMs, tokensPerSec } = msg.result;
+        const speed = tokensPerSec ? ` · ${tokensPerSec} tok/s` : '';
+        this.setMeta(() => `${langName(detectedSourceLang)}→${langName(targetLang)} · ${durationMs}ms${speed}`);
         this.activeRequestId = null;
       } else if (msg.type === 'STREAM_ERROR') {
-        body.classList.add('error');
-        body.textContent = `翻译失败：${msg.error}`;
-        meta.textContent = '出错';
+        const rawError = msg.error;
+        this.showCardError(() =>
+          t('common.translateFailedWith', { error: localizeRuntimeText(rawError, contentLocale()) }),
+        );
         this.activeRequestId = null;
       }
     });
-    this.port.onDisconnect.addListener(() => {
-      this.port = null;
+    port.onDisconnect.addListener(() => {
+      try {
+        void chrome.runtime.lastError;
+      } catch {
+        // 上下文失效时访问 lastError 也可能抛错
+      }
+      if (this.port === port) this.port = null;
+      // 进行中的请求随连接断开而失败，卡片置为错误态，避免卡在“正在本地翻译...”
+      if (this.activeRequestId) {
+        this.activeRequestId = null;
+        const key = this.isContextValid() ? 'card.disconnected' : 'common.extensionUpdatedRetry';
+        this.showCardError(() => t(key));
+      }
     });
-    return this.port;
+    return port;
   }
 
   private runStreamTranslate() {
     if (!this.card || !this.selectedText) return;
-    const port = this.ensurePort();
 
-    if (this.activeRequestId) {
-      port.postMessage({
-        type: 'STREAM_ABORT',
-        requestId: this.activeRequestId,
-      } satisfies StreamPortClientMessage);
+    // 先清空旧结果，避免出现“新原文 + 旧译文”
+    this.setOpenSettingsVisible(false);
+    this.setBodyStatus(() => t('card.translating'), false);
+    const engine = this.currentEngine;
+    this.setMeta(() =>
+      isLocalModelId(engine) ? t('card.inferring', { engine: engineName(engine) }) : t('card.chromeOnDevice'),
+    );
+
+    const prevRequestId = this.activeRequestId;
+    this.activeRequestId = null;
+
+    if (!this.isContextValid()) {
+      this.port = null;
+      this.showCardError(() => t('common.extensionUpdatedRetry'));
+      return;
     }
 
     const reqId = `sel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    this.activeRequestId = reqId;
+    const payload = {
+      requestId: reqId,
+      text: this.selectedText,
+      sourceLang: 'auto',
+      targetLang: this.currentTargetLang,
+      engine: this.currentEngine,
+      scene: 'selection',
+      stream: true,
+      saveHistory: true,
+      useGlossary: true,
+    } as const;
 
-    const body = this.card.querySelector('.result-body')!;
-    const meta = this.card.querySelector('.meta')!;
-    body.classList.remove('error');
-    body.textContent = '正在本地翻译...';
-    meta.textContent = isLocalModelId(this.currentEngine)
-      ? `${getEngineDisplayName(this.currentEngine)} 推理中`
-      : 'Chrome 端侧翻译';
-
-    port.postMessage({
-      type: 'STREAM_TRANSLATE',
-      payload: {
-        requestId: reqId,
-        text: this.selectedText,
-        sourceLang: 'auto',
-        targetLang: this.currentTargetLang,
-        engine: this.currentEngine,
-        scene: 'selection',
-        stream: true,
-        saveHistory: true,
-        useGlossary: true,
-      },
-    } satisfies StreamPortClientMessage);
+    // 端口可能已失效（后台重启），失败时重建一次
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const port = this.ensurePort();
+        if (prevRequestId && attempt === 0) {
+          port.postMessage({
+            type: 'STREAM_ABORT',
+            requestId: prevRequestId,
+          } satisfies StreamPortClientMessage);
+        }
+        this.activeRequestId = reqId;
+        port.postMessage({ type: 'STREAM_TRANSLATE', payload } satisfies StreamPortClientMessage);
+        return;
+      } catch {
+        this.activeRequestId = null;
+        this.port = null;
+      }
+    }
+    const key = this.isContextValid() ? 'card.cannotConnect' : 'common.extensionUpdatedRetry';
+    this.showCardError(() => t(key));
   }
 
   private hideAll() {
     if (this.isSpeaking) {
-      chrome.runtime.sendMessage({ type: 'KOKORO_STOP' }).catch(() => {});
-      if (typeof window.speechSynthesis !== 'undefined') {
-        window.speechSynthesis.cancel();
-      }
-      this.isSpeaking = false;
+      this.stopSpeaking();
     }
-    if (this.activeRequestId && this.port) {
-      try {
-        this.port.postMessage({
-          type: 'STREAM_ABORT',
-          requestId: this.activeRequestId,
-        } satisfies StreamPortClientMessage);
-      } catch {
-        // ignore
-      }
-      this.activeRequestId = null;
-    }
+    this.abortActiveRequest();
     if (this.bar) this.bar.style.display = 'none';
     if (this.moreMenu) this.moreMenu.style.display = 'none';
     if (this.card) this.card.style.display = 'none';
+    if (this.hintEl) this.hintEl.style.display = 'none';
   }
 }

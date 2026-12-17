@@ -15,19 +15,58 @@ const HTML_ENTITIES: Record<string, string> = {
   '&nbsp;': ' ',
 };
 
-export function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&(?:amp|lt|gt|quot|#39|apos|nbsp);/g, (m) => HTML_ENTITIES[m] ?? m)
-    .replace(/&#(\d+);/g, (_, num) => String.fromCodePoint(Number(num)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)));
+function safeFromCodePoint(code: number, raw: string): string {
+  // 超出 Unicode 范围或落在代理区的数字实体保留原文，避免 RangeError 导致整轨失败
+  if (!Number.isFinite(code) || code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+    return raw;
+  }
+  return String.fromCodePoint(code);
 }
 
+export function decodeHtmlEntities(input: string): string {
+  // 单遍解码，避免 &amp;#60; 之类被二次解码
+  return input.replace(
+    /&(?:(amp|lt|gt|quot|apos|nbsp|#39)|#(\d+)|#[xX]([0-9a-fA-F]+));/g,
+    (m, named: string | undefined, dec: string | undefined, hex: string | undefined) => {
+      if (named) return HTML_ENTITIES[`&${named};`] ?? m;
+      if (dec) return safeFromCodePoint(Number(dec), m);
+      if (hex) return safeFromCodePoint(parseInt(hex, 16), m);
+      return m;
+    },
+  );
+}
+
+// 只剥离形似标签的片段（<i>、</c>、<c.yellow>、<00:01.000>），不误删 "a < b" 这类正文
+const CUE_TAG_RE = /<\/?(?:[a-zA-Z][^<>]*|\d[\d:.]*)>/g;
+
 export function cleanCueText(raw: string): string {
-  return decodeHtmlEntities(raw)
-    .replace(/<[^>]+>/g, '')
+  // 先剥标签再解码，避免实体解码出的 < > 被当作标签删除
+  return decodeHtmlEntities(raw.replace(CUE_TAG_RE, ''))
     .replace(/\r?\n+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * XML 字幕：先去掉 XML 层标签与实体，再按字幕文本处理一次（YouTube 旧版 XML 文本常被二次编码，如 &amp;#39;）。
+ */
+function cleanXmlCueText(raw: string): string {
+  return cleanCueText(cleanCueText(raw));
+}
+
+/**
+ * 从 YouTube 页面 URL 中提取当前视频 ID（watch?v= / shorts / embed / live）。
+ */
+export function getYouTubeVideoIdFromUrl(href: string): string {
+  try {
+    const url = new URL(href);
+    const v = url.searchParams.get('v');
+    if (v) return v;
+    const m = /^\/(?:shorts|embed|live)\/([\w-]{6,})/.exec(url.pathname);
+    return m ? m[1] : '';
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -83,7 +122,7 @@ export function parseYouTubeXml(raw: string): SubtitleCue[] {
     const dMatch = /\bd="(\d+)"/i.exec(attrs);
     const startMs = Number(tMatch[1]);
     const durMs = dMatch ? Number(dMatch[1]) : 2500;
-    const text = cleanCueText(match[2]);
+    const text = cleanXmlCueText(match[2]);
     if (!text) continue;
     cues.push({
       id: `ytp_${idx++}_${startMs}`,
@@ -103,7 +142,7 @@ export function parseYouTubeXml(raw: string): SubtitleCue[] {
     const durMatch = /\bdur="([\d.]+)"/i.exec(attrs);
     const startMs = Math.round(Number(startMatch[1]) * 1000);
     const durMs = durMatch ? Math.round(Number(durMatch[1]) * 1000) : 2500;
-    const text = cleanCueText(match[2]);
+    const text = cleanXmlCueText(match[2]);
     if (!text) continue;
     cues.push({
       id: `ytx_${idx++}_${startMs}`,

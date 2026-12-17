@@ -1,3 +1,5 @@
+import { localizeRuntimeText } from '../i18n/runtime.js';
+import { contentLocale, t } from '../i18n/content.js';
 import { shouldSkipTranslation } from '../shared/languages.js';
 import { isLocalModelId } from '../shared/models.js';
 import {
@@ -9,7 +11,7 @@ import type { BilingualStyle, InkTransSettings, TranslateResult } from '../share
 
 const STYLE_ID = 'inktrans-page-styles';
 const ATTR_MARKED = 'data-inktrans-marked';
-const ATTR_STATE = 'data-inktrans-state'; // pending | loading | done | error
+const ATTR_STATE = 'data-inktrans-state'; // pending | loading | done | error | skipped
 const ATTR_HOVER_ONLY = 'data-inktrans-hover';
 const WRAP_TAG = 'inktrans-bilingual';
 
@@ -65,6 +67,10 @@ const GENERIC_SELECTOR = [
   '[data-testid="comment"]',
 ].join(',');
 
+const RECHECK_QUIET_MS = 800;
+const RETRANSLATE_WINDOW_MS = 60_000;
+const RETRANSLATE_MAX = 3;
+
 export class PageTranslator {
   private active = false;
   private settings: InkTransSettings;
@@ -77,6 +83,18 @@ export class PageTranslator {
   private pendingQueue: HTMLElement[] = [];
   private generation = 0;
   private originalTitle: string | null = null;
+  private translatedTitle: string | null = null;
+  // 记录每个元素送译时的原文，用于检测 SPA 复用节点后的文本变化
+  private sourceTexts = new WeakMap<HTMLElement, string>();
+  // 每个元素的请求令牌，移除/重置后旧响应作废
+  private elementTokens = new WeakMap<HTMLElement, number>();
+  private recheckSet = new Set<HTMLElement>();
+  private recheckTimer: ReturnType<typeof setTimeout> | null = null;
+  // 每个元素因原文变化被重译的时间戳，用于限流（如流式输出、相对时间、行情）
+  private retranslateLog = new WeakMap<HTMLElement, number[]>();
+  // 失败译文容器的原始错误信息，界面语言变化时据此重绘提示
+  private wrapErrors = new WeakMap<HTMLElement, string>();
+  private appliedLocale = contentLocale();
 
   // Hover single-paragraph translation state
   private pointerPos = { x: -1, y: -1 };
@@ -102,6 +120,21 @@ export class PageTranslator {
     if (posChanged) {
       this.repositionExistingWraps();
     }
+    if (this.appliedLocale !== contentLocale()) {
+      this.refreshStatusWraps();
+    }
+  }
+
+  // 界面语言变化时只刷新加载中与失败的占位文案，已完成的译文不动
+  private refreshStatusWraps() {
+    this.appliedLocale = contentLocale();
+    document.querySelectorAll<HTMLElement>(`${WRAP_TAG}[data-status="loading"]`).forEach((wrap) => {
+      wrap.textContent = t('page.loading');
+    });
+    document.querySelectorAll<HTMLElement>(`${WRAP_TAG}[data-status="error"]`).forEach((wrap) => {
+      const error = this.wrapErrors.get(wrap);
+      if (error !== undefined) wrap.textContent = t('page.errorRetry', { error });
+    });
   }
 
   public getState() {
@@ -154,6 +187,9 @@ export class PageTranslator {
     this.mutationObserver = new MutationObserver((mutations) => {
       if (!this.active) return;
       for (const m of mutations) {
+        // 忽略译文节点自身及其内部的变化，避免自触发
+        if (this.isOwnMutation(m)) continue;
+        this.collectChangedMarked(m.target);
         for (const node of m.addedNodes) {
           if (!(node instanceof HTMLElement)) continue;
           if (node.tagName === WRAP_TAG.toUpperCase()) continue;
@@ -167,15 +203,96 @@ export class PageTranslator {
           this.scanRoot(node);
         }
       }
+      this.scheduleRecheck();
     });
 
     this.mutationObserver.observe(document.body, {
       childList: true,
       subtree: true,
+      characterData: true,
     });
   }
 
+  private isOwnMutation(m: MutationRecord): boolean {
+    const target = m.target instanceof Element ? m.target : m.target.parentElement;
+    if (!target) return true;
+    if (target.closest(WRAP_TAG)) return true;
+    if (target.closest('#inktrans-shadow-host, #inktrans-floating-host, #inktrans-subtitle-host')) {
+      return true;
+    }
+    if (m.type === 'childList') {
+      const changed = [...Array.from(m.addedNodes), ...Array.from(m.removedNodes)];
+      if (
+        changed.length > 0 &&
+        changed.every((n) => n instanceof HTMLElement && n.tagName === WRAP_TAG.toUpperCase())
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private collectChangedMarked(node: Node) {
+    const start = node instanceof Element ? node : node.parentElement;
+    const marked = start?.closest<HTMLElement>(`[${ATTR_MARKED}]`);
+    if (marked && this.sourceTexts.has(marked)) {
+      this.recheckSet.add(marked);
+    }
+  }
+
+  private scheduleRecheck() {
+    if (this.recheckSet.size === 0) return;
+    // 静默期防抖：原文持续变化时（如流式输出）等它停下再重译
+    if (this.recheckTimer) clearTimeout(this.recheckTimer);
+    this.recheckTimer = setTimeout(() => {
+      this.recheckTimer = null;
+      const list = Array.from(this.recheckSet);
+      this.recheckSet.clear();
+      if (!this.active) return;
+      for (const el of list) {
+        if (!el.isConnected || !el.hasAttribute(ATTR_MARKED)) continue;
+        const prev = this.sourceTexts.get(el);
+        if (prev === undefined) continue;
+        if (this.extractCleanText(el) === prev) continue;
+        // 原文已变化：移除旧译文、重置标记
+        this.resetMarkedElement(el);
+        // 频繁变化的元素（60 秒内超过 3 次）不再重译，保留原文
+        const now = Date.now();
+        const log = (this.retranslateLog.get(el) ?? []).filter((t) => now - t < RETRANSLATE_WINDOW_MS);
+        if (log.length >= RETRANSLATE_MAX) {
+          el.setAttribute(ATTR_MARKED, '1');
+          el.setAttribute(ATTR_STATE, 'skipped');
+          continue;
+        }
+        log.push(now);
+        this.retranslateLog.set(el, log);
+        this.scanRoot(el);
+      }
+    }, RECHECK_QUIET_MS);
+  }
+
+  private resetMarkedElement(el: HTMLElement) {
+    this.nextToken(el);
+    this.sourceTexts.delete(el);
+    el.querySelectorAll(`:scope > ${WRAP_TAG}`).forEach((w) => w.remove());
+    el.removeAttribute(ATTR_MARKED);
+    el.removeAttribute(ATTR_STATE);
+    el.removeAttribute(ATTR_HOVER_ONLY);
+    el.classList.remove('inktrans-origin-dim');
+  }
+
+  private nextToken(el: HTMLElement): number {
+    const token = (this.elementTokens.get(el) ?? 0) + 1;
+    this.elementTokens.set(el, token);
+    return token;
+  }
+
   public restore() {
+    if (this.recheckTimer) {
+      clearTimeout(this.recheckTimer);
+      this.recheckTimer = null;
+    }
+    this.recheckSet.clear();
     this.active = false;
     this.generation += 1;
     this.pendingQueue = [];
@@ -183,11 +300,16 @@ export class PageTranslator {
     this.intersectionObserver = null;
     this.mutationObserver?.disconnect();
     this.mutationObserver = null;
+    this.recheckSet.clear();
+    this.sourceTexts = new WeakMap();
+    this.elementTokens = new WeakMap();
 
-    if (this.originalTitle !== null) {
+    // 仅当标题仍是我们写入的译文时才还原，避免覆盖页面后续自行修改的标题
+    if (this.originalTitle !== null && document.title === this.translatedTitle) {
       document.title = this.originalTitle;
-      this.originalTitle = null;
     }
+    this.originalTitle = null;
+    this.translatedTitle = null;
 
     document.querySelectorAll(WRAP_TAG).forEach((el) => el.remove());
     document.querySelectorAll(`[${ATTR_MARKED}]`).forEach((el) => {
@@ -263,12 +385,7 @@ export class PageTranslator {
     // If pointer is directly over a translated bilingual block, toggle it off cleanly
     const hitWrap = hit.closest<HTMLElement>(WRAP_TAG);
     if (hitWrap && hitWrap.parentElement) {
-      const parent = hitWrap.parentElement;
-      hitWrap.remove();
-      parent.removeAttribute(ATTR_MARKED);
-      parent.removeAttribute(ATTR_STATE);
-      parent.removeAttribute(ATTR_HOVER_ONLY);
-      parent.classList.remove('inktrans-origin-dim');
+      this.resetMarkedElement(hitWrap.parentElement);
       return true;
     }
 
@@ -277,11 +394,8 @@ export class PageTranslator {
 
     const existingWrap = block.querySelector<HTMLElement>(`:scope > ${WRAP_TAG}`);
     if (existingWrap) {
-      existingWrap.remove();
-      block.removeAttribute(ATTR_MARKED);
-      block.removeAttribute(ATTR_STATE);
-      block.removeAttribute(ATTR_HOVER_ONLY);
-      block.classList.remove('inktrans-origin-dim');
+      // 加载中再次触发也走这里，令牌作废后迟到的响应会被丢弃
+      this.resetMarkedElement(block);
       return true;
     }
 
@@ -309,9 +423,9 @@ export class PageTranslator {
   }
 
   private async translateDocumentTitle(gen: number) {
-    const raw = document.title.trim();
+    const titleAtStart = document.title;
+    const raw = titleAtStart.trim();
     if (!raw || shouldSkipTranslation(raw)) return;
-    this.originalTitle = document.title;
 
     try {
       const engine = resolveEngineForScene(this.settings, 'page');
@@ -331,8 +445,13 @@ export class PageTranslator {
       })) as { ok: true; data: TranslateResult } | { ok: false; error: string };
 
       if (!this.active || gen !== this.generation) return;
-      if (resp?.ok && resp.data.translatedText.trim() && resp.data.translatedText.trim() !== raw) {
-        document.title = resp.data.translatedText.trim();
+      // 请求期间标题已被页面改动则放弃写入
+      if (document.title !== titleAtStart) return;
+      const translatedTitle = resp?.ok ? resp.data.translatedText.trim() : '';
+      if (translatedTitle && translatedTitle !== raw) {
+        this.originalTitle = titleAtStart;
+        this.translatedTitle = translatedTitle;
+        document.title = translatedTitle;
       }
     } catch {
       // ignore title translation errors
@@ -393,7 +512,7 @@ export class PageTranslator {
         color: inherit;
       }
       html[data-inktrans-style="replace"] ${WRAP_TAG} {
-        color: initial;
+        color: inherit;
         opacity: 1;
         font-size: 1.05em;
       }
@@ -517,6 +636,8 @@ export class PageTranslator {
 
   private async translateElement(el: HTMLElement, gen: number, isHoverSingle: boolean) {
     const text = this.extractCleanText(el);
+    const token = this.nextToken(el);
+    this.sourceTexts.set(el, text);
     if (!text || shouldSkipTranslation(text)) {
       el.setAttribute(ATTR_STATE, 'done');
       return;
@@ -530,7 +651,7 @@ export class PageTranslator {
       this.insertWrapAtPosition(el, wrap);
     }
     wrap.setAttribute('data-status', 'loading');
-    wrap.textContent = '墨译中...';
+    wrap.textContent = t('page.loading');
 
     const scene = isHoverSingle ? 'selection' : 'page';
     const engine = resolveEngineForScene(this.settings, scene);
@@ -551,10 +672,10 @@ export class PageTranslator {
         },
       })) as { ok: true; data: TranslateResult } | { ok: false; error: string };
 
-      if ((!isHoverSingle && (!this.active || gen !== this.generation)) || !el.isConnected) return;
+      if (!this.isResultStillValid(el, wrap, token, gen, isHoverSingle)) return;
 
       if (!resp || !resp.ok) {
-        throw new Error(resp?.error || '翻译失败');
+        throw new Error(resp?.error ? localizeRuntimeText(resp.error, contentLocale()) : t('common.translateFailed'));
       }
 
       const translated = resp.data.translatedText.trim();
@@ -570,10 +691,12 @@ export class PageTranslator {
       el.setAttribute(ATTR_STATE, 'done');
       this.translatedCount += 1;
     } catch (err) {
-      if ((!isHoverSingle && (!this.active || gen !== this.generation)) || !el.isConnected) return;
+      if (!this.isResultStillValid(el, wrap, token, gen, isHoverSingle)) return;
       el.setAttribute(ATTR_STATE, 'error');
       wrap.setAttribute('data-status', 'error');
-      wrap.textContent = `翻译失败（点击重试）：${err instanceof Error ? err.message : String(err)}`;
+      const error = err instanceof Error ? err.message : String(err);
+      this.wrapErrors.set(wrap, error);
+      wrap.textContent = t('page.errorRetry', { error });
       wrap.onclick = (ev) => {
         ev.stopPropagation();
         el.setAttribute(ATTR_STATE, 'pending');
@@ -584,5 +707,18 @@ export class PageTranslator {
         }
       };
     }
+  }
+
+  // 响应回来时元素、译文容器和请求令牌必须仍然对应，否则丢弃结果
+  private isResultStillValid(
+    el: HTMLElement,
+    wrap: HTMLElement,
+    token: number,
+    gen: number,
+    isHoverSingle: boolean,
+  ): boolean {
+    if (!isHoverSingle && (!this.active || gen !== this.generation)) return false;
+    if (!el.isConnected || !wrap.isConnected || wrap.parentElement !== el) return false;
+    return this.elementTokens.get(el) === token;
   }
 }

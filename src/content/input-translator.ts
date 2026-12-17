@@ -1,4 +1,6 @@
-import { getLanguageDef, shouldSkipTranslation } from '../shared/languages.js';
+import { localizeRuntimeText } from '../i18n/runtime.js';
+import { langName, t, contentLocale } from '../i18n/content.js';
+import { shouldSkipTranslation } from '../shared/languages.js';
 import { resolveEngineForScene, resolveInputTargetLanguage } from '../shared/rules.js';
 import type { InkTransSettings, TranslateResult } from '../shared/types.js';
 
@@ -23,6 +25,41 @@ const IGNORED_INPUT_TYPES = new Set([
   'reset',
 ]);
 
+// 代码编辑器容器：在这些编辑器内不触发输入翻译
+const CODE_EDITOR_SELECTOR = [
+  '.cm-editor',
+  '.CodeMirror',
+  '.monaco-editor',
+  '.ace_editor',
+  '[data-mode-id]',
+  '.code-editor',
+].join(',');
+
+const TRAILING_SPACES_RE = /[ \u00a0]{1,3}$/;
+
+/**
+ * 判断文本看起来是否像代码/Markdown 代码块（围栏或行首缩进）。
+ */
+export function looksLikeCode(text: string): boolean {
+  return /```|~~~/.test(text) || /^(?:\t| {2,})\S/m.test(text);
+}
+
+/**
+ * 三连空格触发判定：光标必须在文本末尾，前两次空格紧贴在末尾，
+ * 且当前行除空格外不能为空（行首缩进不触发）。
+ * textBeforeCaret 为第三次空格插入前、光标之前的文本。
+ */
+export function isTripleSpaceAtEnd(textBeforeCaret: string, textAfterCaret: string): boolean {
+  if (textAfterCaret.length > 0) return false;
+  if (!/[ \u00a0]{2}$/.test(textBeforeCaret)) return false;
+  const lastLine = textBeforeCaret.slice(textBeforeCaret.lastIndexOf('\n') + 1);
+  if (!lastLine.replace(/[ \u00a0\t]/g, '')) return false;
+  // 只看当前行缩进与是否处于未闭合的代码围栏内，避免前文某行缩进就让整框失效
+  const fences = textBeforeCaret.match(/^(?:```|~~~)/gm)?.length ?? 0;
+  if (fences % 2 === 1) return false;
+  return !looksLikeCode(lastLine);
+}
+
 export class InputTranslator {
   private settings: InkTransSettings;
   private spaceTimestamps: number[] = [];
@@ -41,6 +78,7 @@ export class InputTranslator {
 
   private isEligibleTarget(el: Element | null): el is HTMLElement {
     if (!(el instanceof HTMLElement)) return false;
+    if (el.closest(CODE_EDITOR_SELECTOR)) return false;
     if (el.tagName === 'TEXTAREA') return !(el as HTMLTextAreaElement).readOnly && !(el as HTMLTextAreaElement).disabled;
     if (el.tagName === 'INPUT') {
       const input = el as HTMLInputElement;
@@ -75,7 +113,7 @@ export class InputTranslator {
     }
 
     // ContentEditable (X/Twitter Draft.js, Lexical, GitHub, etc.)
-    el.focus();
+    // 调用方已确认焦点仍在 el 内，这里不主动 focus 抢焦点
     const sel = window.getSelection();
     if (sel) {
       const range = document.createRange();
@@ -88,6 +126,51 @@ export class InputTranslator {
       el.textContent = nextText;
       el.dispatchEvent(new InputEvent('input', { bubbles: true, data: nextText }));
     }
+  }
+
+  // 取光标前后的文本；光标不在元素内或存在选区时返回 null
+  private getCaretSplit(el: HTMLElement): { before: string; after: string } | null {
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      const field = el as HTMLInputElement | HTMLTextAreaElement;
+      const start = field.selectionStart;
+      const end = field.selectionEnd;
+      if (start === null || end === null || start !== end) return null;
+      return { before: field.value.slice(0, start), after: field.value.slice(start) };
+    }
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return null;
+    const caret = sel.getRangeAt(0);
+    if (!el.contains(caret.startContainer)) return null;
+    // contenteditable 的行通常是块级子元素，Range 文本不含换行，故从光标所在块的开头取“当前行”
+    let block: Node = el;
+    const caretNode = caret.startContainer;
+    for (
+      let cur = caretNode instanceof HTMLElement ? caretNode : caretNode.parentElement;
+      cur && cur !== el;
+      cur = cur.parentElement
+    ) {
+      const display = getComputedStyle(cur).display;
+      if (!display.startsWith('inline') && display !== 'contents') {
+        block = cur;
+        break;
+      }
+    }
+    const beforeRange = document.createRange();
+    beforeRange.selectNodeContents(block);
+    beforeRange.setEnd(caret.startContainer, caret.startOffset);
+    const afterRange = document.createRange();
+    afterRange.selectNodeContents(el);
+    afterRange.setStart(caret.startContainer, caret.startOffset);
+    return { before: beforeRange.toString(), after: afterRange.toString() };
+  }
+
+  private isFocusWithin(el: HTMLElement): boolean {
+    const active = document.activeElement;
+    return Boolean(active && (active === el || el.contains(active)));
+  }
+
+  private normalizeSnapshot(raw: string, stripTrailingSpaces: boolean): string {
+    return stripTrailingSpaces ? raw.replace(TRAILING_SPACES_RE, '') : raw;
   }
 
   private showToast(anchor: HTMLElement, text: string, isError = false) {
@@ -149,6 +232,9 @@ export class InputTranslator {
 
           if (this.spaceTimestamps.length >= 3) {
             this.spaceTimestamps = [];
+            // 三次空格须连续出现在文本末尾、光标在末尾，且非缩进/代码内容
+            const split = this.getCaretSplit(target);
+            if (!split || !isTripleSpaceAtEnd(split.before, split.after)) return;
             e.preventDefault();
             void this.translateInputElement(target, true);
           }
@@ -162,11 +248,9 @@ export class InputTranslator {
 
   private async translateInputElement(el: HTMLElement, stripTrailingSpaces: boolean) {
     if (this.busy) return;
-    let raw = this.getEditableText(el);
-    if (stripTrailingSpaces) {
-      raw = raw.replace(/[ \u00a0]{1,3}$/, '');
-    }
-    const text = raw.trim();
+    // 发请求时的文本快照，回写前用于比对
+    const snapshot = this.normalizeSnapshot(this.getEditableText(el), stripTrailingSpaces);
+    const text = snapshot.trim();
     if (!text || shouldSkipTranslation(text)) return;
 
     this.busy = true;
@@ -178,8 +262,8 @@ export class InputTranslator {
       settings: this.settings,
     });
     const engine = resolveEngineForScene(this.settings, 'input');
-    const tgtName = getLanguageDef(targetLang).nameZh;
-    this.showToast(el, matchedPageLang ? `墨译（匹配页面语言）→ ${tgtName}...` : `墨译 → ${tgtName}...`);
+    const lang = langName(targetLang);
+    this.showToast(el, t(matchedPageLang ? 'input.translatingMatched' : 'input.translating', { lang }));
 
     try {
       const resp = (await chrome.runtime.sendMessage({
@@ -198,20 +282,29 @@ export class InputTranslator {
       })) as { ok: true; data: TranslateResult } | { ok: false; error: string };
 
       if (!resp || !resp.ok) {
-        throw new Error(resp?.error || '翻译失败');
+        throw new Error(resp?.error ? localizeRuntimeText(resp.error, contentLocale()) : t('common.translateFailed'));
       }
 
       const translated = resp.data.translatedText.trim();
       if (translated) {
+        // 等待期间元素被移除、内容被改动或焦点离开，则放弃回写
+        const unchanged =
+          el.isConnected &&
+          this.isFocusWithin(el) &&
+          this.normalizeSnapshot(this.getEditableText(el), stripTrailingSpaces) === snapshot;
+        if (!unchanged) {
+          this.showToast(el, t('input.contentChanged'), true);
+          return;
+        }
         this.setEditableText(el, translated);
         const speed = resp.data.tokensPerSec ? ` · ${resp.data.tokensPerSec} tok/s` : '';
-        const tag = matchedPageLang ? '已按页面语言译为' : '已译为';
-        this.showToast(el, `${tag}${tgtName} (${resp.data.durationMs}ms${speed})`);
+        const stats = `${resp.data.durationMs}ms${speed}`;
+        this.showToast(el, t(matchedPageLang ? 'input.doneMatched' : 'input.done', { lang, stats }));
       }
     } catch (err) {
       this.showToast(
         el,
-        `翻译失败：${err instanceof Error ? err.message : String(err)}`,
+        t('common.translateFailedWith', { error: err instanceof Error ? err.message : String(err) }),
         true,
       );
     } finally {

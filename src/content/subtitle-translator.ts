@@ -1,9 +1,11 @@
+import { contentLocale, t } from '../i18n/content.js';
 import { shouldSkipTranslation } from '../shared/languages.js';
 import { isLocalModelId } from '../shared/models.js';
 import { resolveEngineForScene } from '../shared/rules.js';
 import {
   cleanCueText,
   findActiveCueIndex,
+  getYouTubeVideoIdFromUrl,
   mergeSubtitleCues,
   parseTimedTextPayload,
   type SubtitleCue,
@@ -14,14 +16,13 @@ const SUBTITLE_HOST_ID = 'inktrans-subtitle-host';
 const YT_HIDE_STYLE_ID = 'inktrans-yt-caption-hide';
 const YT_BTN_ID = 'inktrans-yt-btn';
 const PREFETCH_AHEAD = 6;
-
-interface ManagedHtmlTrack {
-  track: TextTrack;
-  originalMode: TextTrackMode;
-}
+// 失败退避：失败后 10s 内不重试，最多尝试 3 次
+const FAIL_RETRY_MS = 10_000;
+const MAX_FAIL_COUNT = 3;
 
 export class SubtitleTranslator {
   private settings: InkTransSettings;
+  private appliedLocale = contentLocale();
   private isYouTube: boolean;
   private pageOverrideEnabled: boolean | null = null;
 
@@ -46,10 +47,15 @@ export class SubtitleTranslator {
   private inFlight = new Set<string>();
   private pendingQueue: Array<{ text: string; key: string; cueIdx: number }> = [];
   private activeRequests = 0;
+  private failures = new Map<string, { count: number; retryAt: number }>();
 
   // Observers & HTML5 track bookkeeping
   private observedVideos = new WeakSet<HTMLVideoElement>();
-  private managedTracks = new WeakMap<HTMLVideoElement, ManagedHtmlTrack>();
+  private managedTracks = new WeakMap<HTMLVideoElement, TextTrack>();
+  private cueListenedTracks = new WeakSet<TextTrack>();
+  private trackInspectors = new WeakMap<HTMLVideoElement, () => void>();
+  // 被我们改成 hidden 的字幕轨及其原 mode，关闭时全部恢复
+  private hiddenTracks = new Map<TextTrack, TextTrackMode>();
   private videoScanObserver: MutationObserver | null = null;
   private ytDomObserver: MutationObserver | null = null;
 
@@ -73,6 +79,7 @@ export class SubtitleTranslator {
       next.targetLang !== this.settings.targetLang;
 
     this.settings = next;
+    if (this.appliedLocale !== contentLocale()) this.applyLocale();
     if (enabledChanged && this.pageOverrideEnabled === null) {
       this.syncEnabledState();
     }
@@ -138,25 +145,39 @@ export class SubtitleTranslator {
       if (data?.source !== 'inktrans-yt-hook' || data?.type !== 'TIMEDTEXT_CAPTURED') return;
       if (typeof data.body !== 'string') return;
 
+      const msgVideoId = String(data.videoId || '');
+      // YouTube 上字幕必须属于当前页面的视频，否则丢弃（避免预览/上一个视频串台）
+      if (this.isYouTube && (!msgVideoId || msgVideoId !== getYouTubeVideoIdFromUrl(location.href))) {
+        return;
+      }
+
       const parsed = parseTimedTextPayload(data.body);
       if (!parsed.length) return;
 
-      this.currentVideoId = String(data.videoId || '');
+      this.refreshActiveVideo();
+      this.currentVideoId = msgVideoId;
       this.sourceTrackLang = String(data.lang || 'auto');
       this.cues = mergeSubtitleCues(parsed);
       this.pendingQueue = [];
       this.lastRenderedCueId = '';
 
-      const video = this.findPrimaryVideo();
-      if (video) {
-        this.attachVideo(video);
+      if (this.activeVideo) {
         this.syncEnabledState();
-        this.onPlaybackTick(video);
       }
     });
 
     // YouTube SPA navigation resets cue timeline
     window.addEventListener('yt-navigate-finish', () => {
+      // 新视频的字幕可能先于导航完成到达，已绑定当前视频的字幕保留
+      if (
+        this.cues.length > 0 &&
+        this.currentVideoId &&
+        this.currentVideoId === getYouTubeVideoIdFromUrl(location.href)
+      ) {
+        this.ensureYouTubeControlButton();
+        return;
+      }
+      this.currentVideoId = '';
       this.cues = [];
       this.pendingQueue = [];
       this.lastRenderedCueId = '';
@@ -164,6 +185,8 @@ export class SubtitleTranslator {
       this.hideSubtitleBox();
       this.setYouTubeNativeCaptionsHidden(false);
       this.ensureYouTubeControlButton();
+      // 导航前因 URL 未更新被丢弃的字幕，请求 hook 重放一次
+      window.postMessage({ source: 'inktrans-content', type: 'REQUEST_LAST_TIMEDTEXT' }, '*');
     });
 
     const reposition = () => this.repositionOverlay();
@@ -175,16 +198,24 @@ export class SubtitleTranslator {
     });
   }
 
+  // 主视频：YouTube 取主播放器；其他站点按 正在播放 > 未静音 > 面积 选择
   private findPrimaryVideo(): HTMLVideoElement | null {
+    if (this.isYouTube) {
+      const main =
+        document.querySelector<HTMLVideoElement>('#movie_player video.html5-main-video') ||
+        document.querySelector<HTMLVideoElement>('#movie_player video');
+      if (main) return main;
+    }
     const videos = Array.from(document.querySelectorAll<HTMLVideoElement>('video'));
     if (!videos.length) return null;
-    // Prefer currently playing or largest visible video
     let best: HTMLVideoElement | null = null;
     let bestScore = -1;
     for (const v of videos) {
       const r = v.getBoundingClientRect();
-      const area = r.width * r.height;
-      const score = area + (v.paused ? 0 : 1_000_000);
+      const area = Math.min(r.width * r.height, 99_999_999);
+      const playing = !v.paused && !v.ended;
+      const audible = !v.muted && v.volume > 0;
+      const score = ((playing ? 4 : 0) + (audible ? 2 : 0)) * 100_000_000 + area;
       if (score > bestScore) {
         bestScore = score;
         best = v;
@@ -193,69 +224,141 @@ export class SubtitleTranslator {
     return best;
   }
 
+  private refreshActiveVideo() {
+    const best = this.findPrimaryVideo();
+    if (best) this.attachVideo(best);
+    this.setActiveVideo(best);
+  }
+
+  // 切换主视频：恢复旧视频被改动的字幕轨，并基于新视频重建 cues
+  private setActiveVideo(next: HTMLVideoElement | null) {
+    if (next === this.activeVideo) return;
+    const prev = this.activeVideo;
+    this.activeVideo = next;
+    this.pendingQueue = [];
+    this.lastRenderedCueId = '';
+    this.hideSubtitleBox();
+    if (this.isYouTube) return;
+    if (prev) this.restoreHiddenTracks(prev);
+    this.cues = [];
+    if (next) this.trackInspectors.get(next)?.();
+  }
+
   private scanVideos() {
     const videos = document.querySelectorAll<HTMLVideoElement>('video');
     videos.forEach((video) => this.attachVideo(video));
+    if (!this.activeVideo || !this.activeVideo.isConnected) {
+      this.refreshActiveVideo();
+    }
   }
 
   private attachVideo(video: HTMLVideoElement) {
-    if (this.observedVideos.has(video)) {
-      if (!this.activeVideo) this.activeVideo = video;
-      return;
-    }
+    if (this.observedVideos.has(video)) return;
     this.observedVideos.add(video);
-    if (!this.activeVideo) this.activeVideo = video;
 
+    // 只处理主视频的播放事件，避免多视频串台
     video.addEventListener('timeupdate', () => {
-      this.activeVideo = video;
+      if (video !== this.activeVideo) return;
       this.onPlaybackTick(video);
     });
     video.addEventListener('seeked', () => {
-      this.activeVideo = video;
+      if (video !== this.activeVideo) return;
       this.pendingQueue = [];
       this.lastRenderedCueId = '';
       this.onPlaybackTick(video);
     });
     video.addEventListener('play', () => {
-      this.activeVideo = video;
+      this.refreshActiveVideo();
+      if (video !== this.activeVideo) return;
       this.syncEnabledState();
-      this.onPlaybackTick(video);
     });
+    video.addEventListener('volumechange', () => this.refreshActiveVideo());
+    // 换片（src 变化）时清空旧字幕
+    const onSourceReset = () => {
+      if (video === this.activeVideo) this.resetCuesForSourceChange();
+    };
+    video.addEventListener('emptied', onSourceReset);
+    video.addEventListener('loadstart', onSourceReset);
 
     if (!this.isYouTube) {
       this.bindHtml5TextTracks(video);
     }
   }
 
+  private resetCuesForSourceChange() {
+    // YouTube 上已绑定当前视频的字幕保留（字幕可能先于 loadstart 到达）
+    if (
+      this.isYouTube &&
+      this.currentVideoId &&
+      this.currentVideoId === getYouTubeVideoIdFromUrl(location.href)
+    ) {
+      return;
+    }
+    if (this.isYouTube) this.currentVideoId = '';
+    this.cues = [];
+    this.pendingQueue = [];
+    this.lastRenderedCueId = '';
+    this.lastDomCaptionText = '';
+    this.hideSubtitleBox();
+  }
+
+  private hideTrack(track: TextTrack) {
+    if (!this.hiddenTracks.has(track)) {
+      this.hiddenTracks.set(track, track.mode);
+    }
+    track.mode = 'hidden';
+  }
+
+  private restoreHiddenTracks(video?: HTMLVideoElement) {
+    const scope = video ? new Set(Array.from(video.textTracks || [])) : null;
+    for (const [track, mode] of this.hiddenTracks) {
+      if (scope && !scope.has(track)) continue;
+      if (track.mode === 'hidden') track.mode = mode;
+      this.hiddenTracks.delete(track);
+    }
+  }
+
   private bindHtml5TextTracks(video: HTMLVideoElement) {
     const inspectTracks = () => {
-      const tracks = Array.from(video.textTracks || []);
+      const tracks = Array.from(video.textTracks || []).filter(
+        (t) => t.kind === 'subtitles' || t.kind === 'captions',
+      );
+      // 不选 disabled 轨：用户在播放器里关掉字幕时不再显示译文
       const candidate =
-        tracks.find(
-          (t) =>
-            (t.kind === 'subtitles' || t.kind === 'captions') &&
-            (t.mode === 'showing' || t.mode === 'hidden'),
-        ) ||
-        tracks.find((t) => t.kind === 'subtitles' || t.kind === 'captions');
+        tracks.find((t) => t.mode === 'showing') || tracks.find((t) => t.mode === 'hidden');
 
-      if (!candidate) return;
+      if (!candidate) {
+        this.managedTracks.delete(video);
+        if (video === this.activeVideo) {
+          this.cues = [];
+          this.pendingQueue = [];
+          this.lastRenderedCueId = '';
+          this.hideSubtitleBox();
+        }
+        return;
+      }
 
-      const existing = this.managedTracks.get(video);
-      if (!existing || existing.track !== candidate) {
-        this.managedTracks.set(video, {
-          track: candidate,
-          originalMode: candidate.mode === 'disabled' ? 'showing' : candidate.mode,
-        });
-
+      const prevTrack = this.managedTracks.get(video);
+      this.managedTracks.set(video, candidate);
+      if (!this.cueListenedTracks.has(candidate)) {
+        this.cueListenedTracks.add(candidate);
         candidate.addEventListener('cuechange', () => {
-          this.activeVideo = video;
+          if (video !== this.activeVideo || this.managedTracks.get(video) !== candidate) return;
           this.syncCuesFromHtmlTrack(candidate);
           this.onPlaybackTick(video);
         });
       }
 
+      // 非主视频只登记，不改动其字幕轨
+      if (video !== this.activeVideo) return;
+
       if (this.isEnabled() && candidate.mode === 'showing') {
-        candidate.mode = 'hidden';
+        this.hideTrack(candidate);
+      }
+      if (prevTrack && prevTrack !== candidate) {
+        this.cues = [];
+        this.pendingQueue = [];
+        this.lastRenderedCueId = '';
       }
       this.syncCuesFromHtmlTrack(candidate);
       if (this.cues.length > 0) {
@@ -263,6 +366,7 @@ export class SubtitleTranslator {
       }
     };
 
+    this.trackInspectors.set(video, inspectTracks);
     inspectTracks();
     video.textTracks?.addEventListener('addtrack', inspectTracks);
     video.textTracks?.addEventListener('change', inspectTracks);
@@ -331,16 +435,49 @@ export class SubtitleTranslator {
   }
 
   private async renderAndTranslateAdHocText(text: string) {
-    if (!this.isEnabled() || shouldSkipTranslation(text)) return;
+    if (!this.isEnabled()) return;
+    // 无需翻译的句子直接显示原文
+    if (shouldSkipTranslation(text)) {
+      this.showSubtitle(text, text);
+      return;
+    }
     const key = this.cacheKey(text);
     const cached = this.translations.get(key);
-    this.showSubtitle(text, cached ?? '...');
-    if (cached !== undefined) return;
+    if (cached !== undefined) {
+      this.showSubtitle(text, cached);
+      return;
+    }
+    // 失败过的句子显示原文；退避期内不重试
+    this.showSubtitle(text, this.failures.has(key) ? text : '...');
+    if (!this.canRetry(key)) return;
 
     const translated = await this.translateCueText(text, key);
-    if (this.isEnabled() && this.lastDomCaptionText === text && translated) {
-      this.showSubtitle(text, translated);
+    if (this.isEnabled() && this.lastDomCaptionText === text) {
+      if (translated) {
+        this.showSubtitle(text, translated);
+      } else if (this.failures.has(key)) {
+        this.showSubtitle(text, text);
+      }
     }
+  }
+
+  private canRetry(key: string): boolean {
+    const f = this.failures.get(key);
+    return !f || (f.count < MAX_FAIL_COUNT && Date.now() >= f.retryAt);
+  }
+
+  private recordFailure(key: string) {
+    const count = (this.failures.get(key)?.count ?? 0) + 1;
+    this.failures.set(key, { count, retryAt: Date.now() + FAIL_RETRY_MS });
+  }
+
+  // 播放器字幕按钮处于关闭状态（如按 c 关闭 CC）
+  private isYouTubeCaptionsOff(): boolean {
+    // 优先取当前主视频所在播放器的按钮，避免命中页面上其他预览播放器
+    const btn =
+      this.activeVideo?.closest('.html5-video-player')?.querySelector('.ytp-subtitles-button') ??
+      document.querySelector('#movie_player .ytp-subtitles-button');
+    return btn?.getAttribute('aria-pressed') === 'false';
   }
 
   private onPlaybackTick(video: HTMLVideoElement) {
@@ -349,11 +486,18 @@ export class SubtitleTranslator {
       return;
     }
 
+    if (this.isYouTube && this.isYouTubeCaptionsOff()) {
+      this.lastRenderedCueId = '';
+      this.hideSubtitleBox();
+      this.setYouTubeNativeCaptionsHidden(false);
+      return;
+    }
+
     // For HTML5 tracks whose cues loaded lazily, check activeCues too
     if (!this.isYouTube && this.cues.length === 0) {
       const managed = this.managedTracks.get(video);
       if (managed) {
-        this.syncCuesFromHtmlTrack(managed.track);
+        this.syncCuesFromHtmlTrack(managed);
       }
     }
 
@@ -371,14 +515,17 @@ export class SubtitleTranslator {
 
     const cue = this.cues[activeIdx];
     const key = this.cacheKey(cue.text);
-    const translated = this.translations.get(key);
+    // 跳过翻译或已失败的句子显示原文，不再一直显示 "..."
+    const translated =
+      this.translations.get(key) ??
+      (shouldSkipTranslation(cue.text) || this.failures.has(key) ? cue.text : '...');
 
     if (this.isYouTube) {
       this.setYouTubeNativeCaptionsHidden(true);
     }
 
     this.lastRenderedCueId = cue.id;
-    this.showSubtitle(cue.text, translated ?? '...');
+    this.showSubtitle(cue.text, translated);
 
     // Schedule active cue + lookahead prefetch window
     this.schedulePrefetchWindow(activeIdx);
@@ -388,9 +535,15 @@ export class SubtitleTranslator {
     const end = Math.min(this.cues.length, activeIdx + 1 + PREFETCH_AHEAD);
     for (let i = activeIdx; i < end; i++) {
       const cue = this.cues[i];
-      if (!cue || shouldSkipTranslation(cue.text)) continue;
+      if (!cue) continue;
       const key = this.cacheKey(cue.text);
+      if (shouldSkipTranslation(cue.text)) {
+        // 无需翻译的句子以原文作为译文缓存，不再反复排队
+        if (!this.translations.has(key)) this.translations.set(key, cue.text);
+        continue;
+      }
       if (this.translations.has(key) || this.inFlight.has(key)) continue;
+      if (!this.canRetry(key)) continue;
       if (this.pendingQueue.some((item) => item.key === key)) continue;
       this.pendingQueue.push({ text: cue.text, key, cueIdx: i });
     }
@@ -405,16 +558,22 @@ export class SubtitleTranslator {
     while (this.isEnabled() && this.activeRequests < maxConcurrency && this.pendingQueue.length > 0) {
       const item = this.pendingQueue.shift()!;
       if (this.translations.has(item.key) || this.inFlight.has(item.key)) continue;
+      if (!this.canRetry(item.key)) continue;
       this.activeRequests += 1;
       this.translateCueText(item.text, item.key)
         .then((translated) => {
-          if (!this.isEnabled() || !translated || !this.activeVideo) return;
+          if (!this.isEnabled() || !this.activeVideo) return;
+          if (this.isYouTube && this.isYouTubeCaptionsOff()) return;
           const activeIdx = findActiveCueIndex(
             this.cues,
             Math.round(this.activeVideo.currentTime * 1000),
           );
           if (activeIdx !== -1 && this.cues[activeIdx].text === item.text) {
-            this.showSubtitle(item.text, translated);
+            if (translated) {
+              this.showSubtitle(item.text, translated);
+            } else if (this.failures.has(item.key)) {
+              this.showSubtitle(item.text, item.text);
+            }
           }
         })
         .finally(() => {
@@ -451,14 +610,20 @@ export class SubtitleTranslator {
         },
       })) as { ok: true; data: TranslateResult } | { ok: false; error: string };
 
-      if (!resp || !resp.ok) return null;
+      if (!resp || !resp.ok) {
+        this.recordFailure(key);
+        return null;
+      }
       const out = resp.data.translatedText.trim();
       if (out) {
         this.translations.set(key, out);
+        this.failures.delete(key);
         return out;
       }
+      this.recordFailure(key);
       return null;
     } catch {
+      this.recordFailure(key);
       return null;
     } finally {
       this.inFlight.delete(key);
@@ -472,20 +637,15 @@ export class SubtitleTranslator {
     if (!enabled) {
       this.hideSubtitleBox();
       this.setYouTubeNativeCaptionsHidden(false);
-      // Restore managed HTML5 textTracks back to showing
-      if (this.activeVideo) {
-        const managed = this.managedTracks.get(this.activeVideo);
-        if (managed && managed.track.mode === 'hidden') {
-          managed.track.mode = managed.originalMode;
-        }
-      }
+      // 恢复所有被我们改成 hidden 的字幕轨（不只是当前视频）
+      this.restoreHiddenTracks();
       return;
     }
 
     if (this.activeVideo && !this.isYouTube) {
       const managed = this.managedTracks.get(this.activeVideo);
-      if (managed && managed.track.mode === 'showing') {
-        managed.track.mode = 'hidden';
+      if (managed && managed.mode === 'showing') {
+        this.hideTrack(managed);
       }
     }
     if (this.activeVideo) {
@@ -517,11 +677,11 @@ export class SubtitleTranslator {
     btn.id = YT_BTN_ID;
     btn.className = 'ytp-button';
     btn.type = 'button';
-    btn.title = '墨译：开启 / 关闭双语字幕';
+    btn.title = t('subtitle.toggle');
     btn.style.cssText =
       'display:inline-flex;align-items:center;justify-content:center;width:44px;height:100%;position:relative;vertical-align:top;';
     btn.innerHTML = `
-      <span style="font-size:13px;font-weight:700;color:#faf8f3;letter-spacing:0.02em;">墨</span>
+      <span style="font-size:13px;font-weight:700;color:#faf8f3;letter-spacing:0.02em;">${t('subtitle.badge')}</span>
       <span class="inktrans-yt-bar" style="position:absolute;bottom:9px;left:12px;right:12px;height:2.5px;background:#c9462e;transition:opacity 0.15s ease;"></span>
     `;
     btn.addEventListener('click', (e) => {
@@ -531,6 +691,16 @@ export class SubtitleTranslator {
 
     rightControls.insertBefore(btn, rightControls.firstChild);
     this.updateYouTubeControlButtonState(this.isEnabled());
+  }
+
+  // 界面语言变化时刷新 YouTube 控制栏按钮文案
+  private applyLocale() {
+    this.appliedLocale = contentLocale();
+    const btn = document.getElementById(YT_BTN_ID);
+    if (!btn) return;
+    btn.title = t('subtitle.toggle');
+    const badge = btn.querySelector('span');
+    if (badge) badge.textContent = t('subtitle.badge');
   }
 
   private updateYouTubeControlButtonState(enabled: boolean) {
@@ -576,6 +746,9 @@ export class SubtitleTranslator {
         font-weight: 600;
         color: #faf8f3;
         text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+      }
+      .sub-original:empty {
+        display: none;
       }
       .sub-original {
         margin-top: 3px;
@@ -647,7 +820,8 @@ export class SubtitleTranslator {
     this.mountHostForFullscreen();
     this.applyOverlayStyles();
     this.translatedLineEl.textContent = translated;
-    this.originalLineEl.textContent = original;
+    // 显示原文作为译文时不重复显示原文行
+    this.originalLineEl.textContent = translated === original ? '' : original;
     this.boxEl.style.display = 'flex';
     this.repositionOverlay();
   }

@@ -1,5 +1,8 @@
 import { translateWithChromeApi } from '../engines/chrome-translator.js';
-import { getLanguageDef, LANGUAGES } from '../shared/languages.js';
+import { OPTIONS_MESSAGES, type OptionsMessageKey } from '../i18n/options.js';
+import { localizeRuntimeText } from '../i18n/runtime.js';
+import { applyDomTranslations, createTranslator, resolveLocale, type ResolvedLocale } from '../shared/i18n.js';
+import { languageDisplayName, LANGUAGES } from '../shared/languages.js';
 import type { AppStateResponse, StreamPortServerMessage } from '../shared/messages.js';
 import {
   CHROME_BUILTIN_SPEC,
@@ -13,7 +16,7 @@ import {
   enableLocalModelInSettings,
   normalizeDomain,
 } from '../shared/rules.js';
-import { DEFAULT_SETTINGS } from '../shared/storage.js';
+import { DEFAULT_SETTINGS, mergeSettings, STORAGE_KEYS } from '../shared/storage.js';
 import type {
   AllModelsStatus,
   BilingualPosition,
@@ -31,6 +34,7 @@ import type {
   SceneEngineOption,
   TranslateScene,
   TtsEngineId,
+  UILocale,
 } from '../shared/types.js';
 
 let settings: InkTransSettings = { ...DEFAULT_SETTINGS };
@@ -44,7 +48,13 @@ let kokoroStatus: KokoroStatus | null = null;
 let glossary: GlossaryEntry[] = [];
 let history: HistoryItem[] = [];
 let port: chrome.runtime.Port | null = null;
+let locale: ResolvedLocale = resolveLocale(settings.uiLocale);
+// 最近一次已应用到静态 DOM 的语言，null 表示尚未应用
+let appliedLocale: ResolvedLocale | null = null;
+const t = createTranslator(OPTIONS_MESSAGES, () => locale);
 const pendingDeleteConfirm = new Set<string>();
+// 已被用户编辑、尚未保存的域名文本框，重绘时不覆盖
+const dirtyTextareas = new Set<string>();
 const deleteConfirmTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function armDeleteConfirm(key: string) {
@@ -80,7 +90,7 @@ async function sendBg<T>(msg: Record<string, unknown>): Promise<T> {
     | { ok: true; data: T }
     | { ok: false; error: string };
   if (!resp || !resp.ok) {
-    throw new Error(resp?.error || '请求失败');
+    throw new Error(resp?.error ? localizeRuntimeText(resp.error, locale) : t('common.requestFailed'));
   }
   return resp.data;
 }
@@ -90,7 +100,8 @@ function escapeHtml(str: string): string {
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 function formatBytes(bytes: number): string {
@@ -98,6 +109,29 @@ function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
   return `${(bytes / 1024).toFixed(0)} KB`;
+}
+
+/** 按当前语言在中英字段间取值（模型规格等数据表）。 */
+function pick<T>(zh: T, en: T): T {
+  return locale === 'en' ? en : zh;
+}
+
+/**
+ * 设置中的 uiLocale 变化（或首次渲染）时刷新静态文案、<html lang>、标题与依赖语言的下拉框。
+ * 返回是否发生了切换；动态区域由调用方随后的 renderAll 重绘。
+ */
+function syncLocale(): boolean {
+  locale = resolveLocale(settings.uiLocale);
+  if (appliedLocale === locale) return false;
+  appliedLocale = locale;
+  document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
+  document.title = t('page.title');
+  // HTML 中的键由 tests/i18n-options.test.ts 保证都在文案表内
+  applyDomTranslations(document, (key) => t(key as OptionsMessageKey));
+  const rewardImg = document.getElementById('reward-img') as HTMLImageElement | null;
+  if (rewardImg) rewardImg.alt = t('about.rewardAlt');
+  populateStaticSelects();
+  return true;
 }
 
 function switchSection(name: string) {
@@ -124,11 +158,12 @@ function populateStaticSelects() {
   const srcSel = $('opt-source-lang') as HTMLSelectElement;
   const tgtSel = $('opt-target-lang') as HTMLSelectElement;
   const inputSel = $('opt-input-lang') as HTMLSelectElement;
-  srcSel.innerHTML = '<option value="auto">自动检测</option>';
+  srcSel.innerHTML = `<option value="auto">${escapeHtml(t('lang.auto'))}</option>`;
   tgtSel.innerHTML = '';
   inputSel.innerHTML = '';
   for (const l of LANGUAGES) {
-    const label = `${l.nameZh} (${l.nativeName})`;
+    const name = languageDisplayName(l.code, locale);
+    const label = escapeHtml(name === l.nativeName ? name : `${name} (${l.nativeName})`);
     srcSel.insertAdjacentHTML('beforeend', `<option value="${l.code}">${label}</option>`);
     tgtSel.insertAdjacentHTML('beforeend', `<option value="${l.code}">${label}</option>`);
     inputSel.insertAdjacentHTML('beforeend', `<option value="${l.code}">${label}</option>`);
@@ -137,17 +172,28 @@ function populateStaticSelects() {
   const voiceSel = $('opt-kokoro-voice') as HTMLSelectElement;
   voiceSel.innerHTML = '';
   for (const v of KOKORO_VOICES) {
-    voiceSel.insertAdjacentHTML('beforeend', `<option value="${v.id}">${v.label}</option>`);
+    voiceSel.insertAdjacentHTML(
+      'beforeend',
+      `<option value="${v.id}">${escapeHtml(pick(v.label, v.labelEn))}</option>`,
+    );
   }
 }
 
 function getModelLoadStateTag(id: LocalTranslationModelId): string {
   const st = allModelsStatus?.models[id];
-  if (!st) return '（未下载）';
-  if (st.state === 'ready') return '（已加载）';
-  if (st.state === 'loading') return '（加载中）';
-  if (st.state === 'downloading') return '（下载中）';
-  return st.cached ? '（未加载）' : '（未下载）';
+  if (!st) return t('engine.state.notDownloaded');
+  if (st.state === 'ready') return t('engine.state.ready');
+  if (st.state === 'loading') return t('engine.state.loading');
+  if (st.state === 'downloading') return t('engine.state.downloading');
+  return st.cached ? t('engine.state.notLoaded') : t('engine.state.notDownloaded');
+}
+
+// 已下载到本地（或已常驻）的模型，用于卸载/删除后的安全回退
+function getCachedModelIds(): LocalTranslationModelId[] {
+  return LOCAL_TRANSLATION_MODELS.filter((m) => {
+    const st = allModelsStatus?.models[m.id];
+    return Boolean(st?.cached) || st?.state === 'ready';
+  }).map((m) => m.id);
 }
 
 function populateEngineSelects() {
@@ -156,13 +202,18 @@ function populateEngineSelects() {
   const buildModelOptions = (includeInherit: boolean) => {
     const opts: string[] = [];
     if (includeInherit) {
-      opts.push(`<option value="inherit">跟随全局默认 (${getEngineDisplayName(settings.engine)})</option>`);
+      opts.push(
+        `<option value="inherit">${escapeHtml(t('scenes.inherit', { name: getEngineDisplayName(settings.engine, locale) }))}</option>`,
+      );
     }
-    opts.push(`<option value="chrome">${CHROME_BUILTIN_SPEC.shortLabel} · 0 MB 极速</option>`);
+    const chromeName = pick(CHROME_BUILTIN_SPEC.shortLabel, CHROME_BUILTIN_SPEC.shortLabelEn);
+    opts.push(`<option value="chrome">${escapeHtml(t('engine.chromeOption', { name: chromeName }))}</option>`);
     for (const m of LOCAL_TRANSLATION_MODELS) {
       const sizeShort = m.sizeQ4f16Label.replace(/\s*\([^)]*\)/, '');
       const stateTag = getModelLoadStateTag(m.id);
-      opts.push(`<option value="${m.id}">${m.shortLabel} · ${sizeShort}${stateTag}</option>`);
+      opts.push(
+        `<option value="${m.id}">${escapeHtml(`${pick(m.shortLabel, m.shortLabelEn)} · ${sizeShort}${stateTag}`)}</option>`,
+      );
     }
     return opts.join('');
   };
@@ -184,11 +235,11 @@ function renderSidebarHardware() {
 
   if (!allModelsStatus) return;
   gpuEl.textContent = allModelsStatus.webgpuSupported
-    ? `${allModelsStatus.gpuName || 'WebGPU 可用'}${allModelsStatus.fp16Supported ? ' · FP16' : ''}`
-    : '未检测到 WebGPU（仅 Chrome 原生可用）';
+    ? `${allModelsStatus.gpuName || t('sidebar.webgpuAvailable')}${allModelsStatus.fp16Supported ? ' · FP16' : ''}`
+    : t('sidebar.noWebgpu');
 
   const count = allModelsStatus.loadedModelIds.length;
-  resEl.textContent = `常驻显存：${count} / ${settings.maxResidentModels} 个`;
+  resEl.textContent = t('sidebar.resident', { count, max: settings.maxResidentModels });
   unloadAllBtn.disabled = count === 0;
 }
 
@@ -196,19 +247,22 @@ function renderChromeCard() {
   const pill = $('chrome-pill');
   const detail = $('chrome-detail');
   const availMap: Record<string, { label: string; cls: string }> = {
-    available: { label: '端侧就绪', cls: 'ready' },
-    downloadable: { label: '按需下载语言包', cls: '' },
-    downloading: { label: '语言包下载中', cls: 'busy' },
-    unavailable: { label: '当前语对暂不可用', cls: 'busy' },
-    unsupported: { label: '需 Chrome 138+', cls: 'busy' },
+    available: { label: t('chrome.avail.available'), cls: 'ready' },
+    downloadable: { label: t('chrome.avail.downloadable'), cls: '' },
+    downloading: { label: t('chrome.avail.downloading'), cls: 'busy' },
+    unavailable: { label: t('chrome.avail.unavailable'), cls: 'busy' },
+    unsupported: { label: t('chrome.avail.unsupported'), cls: 'busy' },
   };
   const info = availMap[chromeStatus.samplePairAvailability] ?? availMap.unsupported;
   pill.textContent = info.label;
   pill.className = `state-pill ${info.cls}`;
 
   detail.textContent = chromeStatus.translatorSupported
-    ? `Translator API 可用 · LanguageDetector ${chromeStatus.detectorSupported ? '可用' : '降级启发式'} · 当前默认语对状态：${chromeStatus.samplePairAvailability}`
-    : '当前浏览器未检测到 Translator API，请升级桌面版 Chrome 138+ 或直接使用下方本地模型。';
+    ? t('chrome.detail', {
+        detector: t(chromeStatus.detectorSupported ? 'chrome.detectorOk' : 'chrome.detectorFallback'),
+        pair: chromeStatus.samplePairAvailability,
+      })
+    : t('chrome.unsupported');
 }
 
 function renderLocalModelCardHtml(spec: LocalModelSpec): string {
@@ -223,35 +277,43 @@ function renderLocalModelCardHtml(spec: LocalModelSpec): string {
   const sizeShort = sizeLabel.replace(/\s*\([^)]*\)/, '');
   const confirmingDelete = pendingDeleteConfirm.has(spec.id);
 
-  let pillText = '未下载';
+  let pillText = t('model.pill.notDownloaded');
   let pillCls = '';
   if (state === 'ready') {
-    pillText = '已启用 · 常驻显存';
+    pillText = t('model.pill.resident');
     pillCls = 'ready';
   } else if (state === 'downloading') {
-    pillText = `下载中 ${st?.progress ?? 0}%`;
+    pillText = t('model.pill.downloading', { progress: st?.progress ?? 0 });
     pillCls = 'busy';
   } else if (state === 'loading') {
-    pillText = st && st.progress > 0 ? `加载中 ${st.progress}%` : '加载中...';
+    pillText =
+      st && st.progress > 0
+        ? t('model.pill.loadingPct', { progress: st.progress })
+        : t('model.pill.loading');
     pillCls = 'busy';
   } else if (state === 'error') {
-    pillText = '加载异常';
+    pillText = t('model.pill.error');
     pillCls = 'busy';
   } else if (isDownloaded) {
-    pillText = isEnabled ? '已缓存 · 待常驻' : '已卸载 · 不占内存';
+    pillText = isEnabled ? t('model.pill.cachedPending') : t('model.pill.unloaded');
     pillCls = '';
   }
 
+  const loadedSize = st && st.loadedBytes > 0 ? formatBytes(st.loadedBytes) : '';
   const cacheText = isResident
-    ? `常驻显存中${st && st.loadedBytes > 0 ? ` · 本地缓存 ${formatBytes(st.loadedBytes)}` : ''}`
+    ? loadedSize
+      ? t('model.cache.residentSize', { size: loadedSize })
+      : t('model.cache.resident')
     : isDownloaded
-      ? `已下载至本地${st && st.loadedBytes > 0 ? ` (${formatBytes(st.loadedBytes)})` : ''} · 当前不占内存`
-      : '尚未下载权重文件';
+      ? loadedSize
+        ? t('model.cache.downloadedSize', { size: loadedSize })
+        : t('model.cache.downloaded')
+      : t('model.cache.none');
 
   const progressHtml = isBusy
     ? `<div class="progress-wrap">
          <div class="progress-head">
-           <span class="small">${escapeHtml(st?.currentFile || '处理中...')} ${
+           <span class="small">${escapeHtml(localizeRuntimeText(st?.currentFile, locale) || t('common.processing'))} ${
              st && st.totalBytes > 0
                ? `(${formatBytes(st.loadedBytes)} / ${formatBytes(st.totalBytes)})`
                : ''
@@ -263,10 +325,10 @@ function renderLocalModelCardHtml(spec: LocalModelSpec): string {
     : '';
 
   const errorHtml = st?.error
-    ? `<div class="alert-error">${escapeHtml(st.error)}</div>`
+    ? `<div class="alert-error">${escapeHtml(localizeRuntimeText(st.error, locale))}</div>`
     : '';
 
-  const chips = spec.bestScenes
+  const chips = pick(spec.bestScenes, spec.bestScenesEn)
     .map((s) => `<span class="scene-chip">${escapeHtml(s)}</span>`)
     .join('');
 
@@ -278,21 +340,27 @@ function renderLocalModelCardHtml(spec: LocalModelSpec): string {
   if (!isDownloaded) {
     actionsHtml = `
       <button class="btn-ink btn-model-enable" data-model-id="${spec.id}" ${isBusy || noWebGpu ? 'disabled' : ''}>
-        ${state === 'downloading' ? '下载中...' : state === 'loading' ? '加载中...' : `下载并启用 (${sizeShort})`}
+        ${escapeHtml(
+          state === 'downloading'
+            ? t('model.btn.downloading')
+            : state === 'loading'
+              ? t('model.btn.loading')
+              : t('model.btn.downloadEnable', { size: sizeShort }),
+        )}
       </button>
     `;
   } else {
     const enableBtnHtml = isResident
-      ? `<button class="btn-ok-active" disabled>已启用（常驻）</button>`
-      : `<button class="btn-ink btn-model-enable" data-model-id="${spec.id}" ${isBusy || noWebGpu ? 'disabled' : ''}>${isBusy ? '加载中...' : '启用（常驻）'}</button>`;
+      ? `<button class="btn-ok-active" disabled>${escapeHtml(t('model.btn.enabled'))}</button>`
+      : `<button class="btn-ink btn-model-enable" data-model-id="${spec.id}" ${isBusy || noWebGpu ? 'disabled' : ''}>${escapeHtml(isBusy ? t('model.btn.loading') : t('model.btn.enable'))}</button>`;
 
     const canUnload = !isBusy && (isResident || isEnabled);
-    const unloadBtnHtml = `<button class="btn-outline btn-model-unload" data-model-id="${spec.id}" ${canUnload ? '' : 'disabled'}>${canUnload ? '卸载' : '已卸载'}</button>`;
+    const unloadBtnHtml = `<button class="btn-outline btn-model-unload" data-model-id="${spec.id}" ${canUnload ? '' : 'disabled'}>${escapeHtml(canUnload ? t('model.btn.unload') : t('model.btn.unloaded'))}</button>`;
 
     const deleteBtnHtml = confirmingDelete
-      ? `<button class="btn-danger-solid btn-model-delete-confirm" data-model-id="${spec.id}" ${isBusy ? 'disabled' : ''}>确认删除？</button>
-         <button class="btn-outline btn-model-delete-cancel" data-model-id="${spec.id}">取消</button>`
-      : `<button class="btn-ghost-danger btn-model-delete" data-model-id="${spec.id}" ${isBusy ? 'disabled' : ''}>删除</button>`;
+      ? `<button class="btn-danger-solid btn-model-delete-confirm" data-model-id="${spec.id}" ${isBusy ? 'disabled' : ''}>${escapeHtml(t('model.btn.confirmDelete'))}</button>
+         <button class="btn-outline btn-model-delete-cancel" data-model-id="${spec.id}">${escapeHtml(t('common.cancel'))}</button>`
+      : `<button class="btn-ghost-danger btn-model-delete" data-model-id="${spec.id}" ${isBusy ? 'disabled' : ''}>${escapeHtml(t('model.btn.delete'))}</button>`;
 
     actionsHtml = `${enableBtnHtml}${unloadBtnHtml}${deleteBtnHtml}`;
   }
@@ -302,28 +370,28 @@ function renderLocalModelCardHtml(spec: LocalModelSpec): string {
       <div class="model-head">
         <div class="model-title-group">
           <div class="model-name-row">
-            <span class="model-name">${escapeHtml(spec.labelZh)}</span>
-            <span class="tag ${spec.id === 'hy-mt-1.8b' ? 'tag-accent' : 'tag-neutral'}">${escapeHtml(spec.tierTag)}</span>
-            ${spec.supportsGlossary ? '<span class="tag tag-neutral">支持术语表</span>' : ''}
+            <span class="model-name">${escapeHtml(pick(spec.labelZh, spec.labelEn))}</span>
+            <span class="tag ${spec.id === 'hy-mt-1.8b' ? 'tag-accent' : 'tag-neutral'}">${escapeHtml(pick(spec.tierTag, spec.tierTagEn))}</span>
+            ${spec.supportsGlossary ? `<span class="tag tag-neutral">${escapeHtml(t('model.tag.glossary'))}</span>` : ''}
           </div>
-          <div class="model-repo">${escapeHtml(spec.repoId)} · ${escapeHtml(spec.languagesNote)}</div>
+          <div class="model-repo">${escapeHtml(spec.repoId)} · ${escapeHtml(pick(spec.languagesNote, spec.languagesNoteEn))}</div>
         </div>
         <div class="model-head-right">
           <span class="state-pill ${pillCls}">${pillText}</span>
         </div>
       </div>
 
-      <p class="model-desc">${escapeHtml(spec.descriptionZh)}</p>
+      <p class="model-desc">${escapeHtml(pick(spec.descriptionZh, spec.descriptionEn))}</p>
 
       <div class="spec-grid">
-        <div class="spec-item"><span class="spec-k">下载体量</span><span class="spec-v">${escapeHtml(sizeLabel)}</span></div>
-        <div class="spec-item"><span class="spec-k">显存 / 统一内存占用</span><span class="spec-v">${escapeHtml(spec.vramRequirement)}</span></div>
-        <div class="spec-item"><span class="spec-k">推荐设备配置</span><span class="spec-v">${escapeHtml(spec.deviceAdvice)}</span></div>
-        <div class="spec-item"><span class="spec-k">实测 / 预期速度</span><span class="spec-v">${escapeHtml(spec.speedProfile)}</span></div>
+        <div class="spec-item"><span class="spec-k">${escapeHtml(t('spec.downloadSize'))}</span><span class="spec-v">${escapeHtml(sizeLabel)}</span></div>
+        <div class="spec-item"><span class="spec-k">${escapeHtml(t('model.spec.vram'))}</span><span class="spec-v">${escapeHtml(pick(spec.vramRequirement, spec.vramRequirementEn))}</span></div>
+        <div class="spec-item"><span class="spec-k">${escapeHtml(t('model.spec.device'))}</span><span class="spec-v">${escapeHtml(pick(spec.deviceAdvice, spec.deviceAdviceEn))}</span></div>
+        <div class="spec-item"><span class="spec-k">${escapeHtml(t('model.spec.speed'))}</span><span class="spec-v">${escapeHtml(pick(spec.speedProfile, spec.speedProfileEn))}</span></div>
       </div>
 
       <div class="scene-chips">
-        <span class="muted small">适合场景：</span>
+        <span class="muted small">${escapeHtml(t('model.bestFor'))}</span>
         ${chips}
       </div>
 
@@ -370,7 +438,7 @@ function renderLocalModelsList() {
       const id = btn.dataset.modelId as LocalTranslationModelId;
       disarmDeleteConfirm(id);
       await sendBg({ type: 'MODEL_UNLOAD', localModelId: id });
-      const patch = disableLocalModelInSettings(settings, id);
+      const patch = disableLocalModelInSettings(settings, id, getCachedModelIds());
       settings = await sendBg<InkTransSettings>({ type: 'UPDATE_SETTINGS', patch });
       allModelsStatus = await sendBg<AllModelsStatus>({ type: 'MODEL_GET_ALL_STATUS' });
       renderAll();
@@ -392,7 +460,7 @@ function renderLocalModelsList() {
       const id = btn.dataset.modelId as LocalTranslationModelId;
       disarmDeleteConfirm(id);
       await sendBg({ type: 'MODEL_CLEAR_CACHE', localModelId: id });
-      const patch = disableLocalModelInSettings(settings, id);
+      const patch = disableLocalModelInSettings(settings, id, getCachedModelIds());
       settings = await sendBg<InkTransSettings>({ type: 'UPDATE_SETTINGS', patch });
       allModelsStatus = await sendBg<AllModelsStatus>({ type: 'MODEL_GET_ALL_STATUS' });
       renderAll();
@@ -420,22 +488,23 @@ function renderKokoroCard() {
   const confirmingDelete = pendingDeleteConfirm.has('kokoro');
 
   const pill = $('kokoro-pill');
-  let pillText = '未下载';
+  let pillText = t('model.pill.notDownloaded');
   let pillCls = '';
   if (isResident) {
-    pillText = ks.speaking ? '朗读中...' : '已启用 · 常驻内存';
+    pillText = ks.speaking ? t('kokoro.pill.speaking') : t('kokoro.pill.resident');
     pillCls = 'ready';
   } else if (ks.state === 'downloading') {
-    pillText = `下载中 ${ks.progress}%`;
+    pillText = t('model.pill.downloading', { progress: ks.progress });
     pillCls = 'busy';
   } else if (ks.state === 'loading') {
-    pillText = ks.progress > 0 ? `加载中 ${ks.progress}%` : '加载中...';
+    pillText =
+      ks.progress > 0 ? t('model.pill.loadingPct', { progress: ks.progress }) : t('model.pill.loading');
     pillCls = 'busy';
   } else if (ks.state === 'error') {
-    pillText = '加载异常';
+    pillText = t('model.pill.error');
     pillCls = 'busy';
   } else if (isDownloaded) {
-    pillText = isActiveEngine ? '已缓存 · 待常驻' : '已卸载 · 不占内存';
+    pillText = isActiveEngine ? t('model.pill.cachedPending') : t('model.pill.unloaded');
   }
   pill.textContent = pillText;
   pill.className = `state-pill ${pillCls}`;
@@ -445,7 +514,7 @@ function renderKokoroCard() {
   $('kokoro-progress-wrap').classList.toggle('hidden', !isBusy);
   if (isBusy) {
     $('kokoro-progress-file').textContent =
-      ks.currentFile +
+      localizeRuntimeText(ks.currentFile, locale) +
       (ks.totalBytes > 0 ? ` (${formatBytes(ks.loadedBytes)} / ${formatBytes(ks.totalBytes)})` : '');
     $('kokoro-progress-pct').textContent = `${ks.progress}%`;
     ($('kokoro-progress-bar') as HTMLElement).style.width = `${ks.progress}%`;
@@ -453,13 +522,18 @@ function renderKokoroCard() {
 
   const errEl = $('kokoro-error');
   errEl.classList.toggle('hidden', !ks.error);
-  errEl.textContent = ks.error ?? '';
+  errEl.textContent = localizeRuntimeText(ks.error, locale);
 
+  const kokoroSize = ks.loadedBytes > 0 ? formatBytes(ks.loadedBytes) : '';
   $('kokoro-cache-note').textContent = isResident
-    ? `常驻内存中${ks.loadedBytes > 0 ? ` · 本地缓存 ${formatBytes(ks.loadedBytes)}` : ''}`
+    ? kokoroSize
+      ? t('kokoro.cache.residentSize', { size: kokoroSize })
+      : t('kokoro.cache.resident')
     : isDownloaded
-      ? `已下载至本地${ks.loadedBytes > 0 ? ` (${formatBytes(ks.loadedBytes)})` : ''} · 当前不占内存`
-      : '尚未下载语音模型（点「下载并启用」或「试听」自动拉取）';
+      ? kokoroSize
+        ? t('model.cache.downloadedSize', { size: kokoroSize })
+        : t('model.cache.downloaded')
+      : t('kokoro.cache.none');
 
   const btnEnable = $('btn-kokoro-enable') as HTMLButtonElement;
   const btnPrev = $('btn-kokoro-preview') as HTMLButtonElement;
@@ -473,10 +547,10 @@ function renderKokoroCard() {
     btnEnable.disabled = isBusy;
     btnEnable.textContent =
       ks.state === 'downloading'
-        ? '下载中...'
+        ? t('model.btn.downloading')
         : ks.state === 'loading'
-          ? '加载中...'
-          : '下载并启用 (~88 MB)';
+          ? t('model.btn.loading')
+          : t('kokoro.enable');
     btnUnload.classList.add('hidden');
     btnDel.classList.add('hidden');
     btnDelCancel.classList.add('hidden');
@@ -484,27 +558,27 @@ function renderKokoroCard() {
     if (isResident) {
       btnEnable.className = 'btn-ok-active';
       btnEnable.disabled = true;
-      btnEnable.textContent = '已启用（常驻）';
+      btnEnable.textContent = t('model.btn.enabled');
     } else {
       btnEnable.className = 'btn-ink';
       btnEnable.disabled = isBusy;
-      btnEnable.textContent = isBusy ? '加载中...' : '启用（常驻）';
+      btnEnable.textContent = isBusy ? t('model.btn.loading') : t('model.btn.enable');
     }
 
     const canUnload = !isBusy && (isResident || isActiveEngine);
     btnUnload.classList.remove('hidden');
     btnUnload.disabled = !canUnload;
-    btnUnload.textContent = canUnload ? '卸载' : '已卸载';
+    btnUnload.textContent = canUnload ? t('model.btn.unload') : t('model.btn.unloaded');
 
     btnDel.classList.remove('hidden');
     btnDel.disabled = isBusy;
     if (confirmingDelete) {
       btnDel.className = 'btn-danger-solid';
-      btnDel.textContent = '确认删除？';
+      btnDel.textContent = t('model.btn.confirmDelete');
       btnDelCancel.classList.remove('hidden');
     } else {
       btnDel.className = 'btn-ghost-danger';
-      btnDel.textContent = '删除';
+      btnDel.textContent = t('model.btn.delete');
       btnDelCancel.classList.add('hidden');
     }
   }
@@ -513,7 +587,15 @@ function renderKokoroCard() {
   btnStop.classList.toggle('hidden', !ks.speaking);
 }
 
+function syncDomainTextarea(id: string, list: string[] | undefined) {
+  const el = $(id) as HTMLTextAreaElement;
+  // 正在编辑或有未保存修改时跳过，避免覆盖用户输入
+  if (document.activeElement === el || dirtyTextareas.has(id)) return;
+  el.value = (list ?? []).join('\n');
+}
+
 function renderFormValues() {
+  ($('opt-ui-locale') as HTMLSelectElement).value = settings.uiLocale ?? 'auto';
   ($('opt-mirror') as HTMLSelectElement).value = settings.modelMirror;
   ($('opt-dtype') as HTMLSelectElement).value = settings.modelDtype;
   ($('opt-max-resident') as HTMLSelectElement).value = String(settings.maxResidentModels);
@@ -534,17 +616,11 @@ function renderFormValues() {
   ($('opt-hover-translate') as HTMLInputElement).checked = settings.hoverTranslateEnabled !== false;
   ($('opt-hover-key') as HTMLSelectElement).value = settings.hoverTriggerKey;
 
-  ($('txt-always-domains') as HTMLTextAreaElement).value = (
-    settings.alwaysTranslateDomains ?? []
-  ).join('\n');
-  ($('txt-never-domains') as HTMLTextAreaElement).value = (
-    settings.neverTranslateDomains ?? []
-  ).join('\n');
+  syncDomainTextarea('txt-always-domains', settings.alwaysTranslateDomains);
+  syncDomainTextarea('txt-never-domains', settings.neverTranslateDomains);
 
   ($('opt-selection') as HTMLInputElement).checked = settings.selectionPopupEnabled;
-  ($('txt-sel-disabled') as HTMLTextAreaElement).value = (
-    settings.selectionDisabledDomains ?? []
-  ).join('\n');
+  syncDomainTextarea('txt-sel-disabled', settings.selectionDisabledDomains);
   ($('opt-input-translate') as HTMLInputElement).checked = settings.inputTranslateEnabled;
   ($('opt-input-auto-lang') as HTMLInputElement).checked = settings.inputAutoPageLang !== false;
   ($('opt-triple-space') as HTMLInputElement).checked = settings.inputTriggerTripleSpace;
@@ -558,7 +634,7 @@ function renderFormValues() {
 function renderGlossary() {
   const box = $('opt-glossary-list');
   if (!glossary.length) {
-    box.innerHTML = '<div class="muted small">暂无术语词条。</div>';
+    box.innerHTML = `<div class="muted small">${escapeHtml(t('glossary.empty'))}</div>`;
     return;
   }
   box.innerHTML = '';
@@ -568,10 +644,10 @@ function renderGlossary() {
     row.innerHTML = `<div><strong>${escapeHtml(item.source)}</strong> → ${escapeHtml(item.target)}</div>`;
     const del = document.createElement('button');
     del.className = 'btn-ghost-danger';
-    del.textContent = '删除';
+    del.textContent = t('glossary.delete');
     del.addEventListener('click', async () => {
-      glossary = glossary.filter((g) => g.id !== item.id);
-      await sendBg({ type: 'SAVE_GLOSSARY', entries: glossary });
+      // 单条删除由后台在写锁内基于最新列表处理，不会覆盖其他页面的改动
+      glossary = await sendBg<GlossaryEntry[]>({ type: 'GLOSSARY_DELETE', id: item.id });
       renderGlossary();
     });
     row.appendChild(del);
@@ -580,25 +656,25 @@ function renderGlossary() {
 }
 
 function renderHistory() {
-  $('opt-history-count').textContent = `共 ${history.length} 条本地记录`;
+  $('opt-history-count').textContent = t('history.count', { count: history.length });
   const box = $('opt-history-list');
   if (!history.length) {
-    box.innerHTML = '<div class="muted small">暂无翻译历史。</div>';
+    box.innerHTML = `<div class="muted small">${escapeHtml(t('history.empty'))}</div>`;
     return;
   }
   box.innerHTML = '';
   for (const item of history) {
-    const srcName = getLanguageDef(item.sourceLang).nameZh;
-    const tgtName = getLanguageDef(item.targetLang).nameZh;
-    const engName = getEngineDisplayName(item.engine);
+    const srcName = languageDisplayName(item.sourceLang, locale);
+    const tgtName = languageDisplayName(item.targetLang, locale);
+    const engName = getEngineDisplayName(item.engine, locale);
     const card = document.createElement('div');
     card.className = 'hist-card';
     card.innerHTML = `
       <div class="hist-src">${escapeHtml(item.sourceText)}</div>
       <div class="hist-tgt">${escapeHtml(item.translatedText)}</div>
       <div class="hist-meta">
-        <span>${srcName} → ${tgtName} · ${escapeHtml(engName)}</span>
-        <span>${item.durationMs} ms</span>
+        <span>${escapeHtml(srcName)} → ${escapeHtml(tgtName)} · ${escapeHtml(engName)}</span>
+        <span>${escapeHtml(String(item.durationMs))} ms</span>
       </div>
     `;
     box.appendChild(card);
@@ -606,6 +682,7 @@ function renderHistory() {
 }
 
 function renderAll() {
+  syncLocale();
   renderSidebarHardware();
   renderChromeCard();
   renderLocalModelsList();
@@ -661,15 +738,57 @@ function connectPort(reconnecting = false) {
     .catch((err) => console.warn('无法同步语音模型状态', err));
 }
 
-function parseDomainLines(raw: string): string[] {
-  return Array.from(
-    new Set(
-      raw
-        .split(/\r?\n|,/)
-        .map((s) => normalizeDomain(s))
-        .filter(Boolean),
-    ),
-  );
+function parseDomainLines(raw: string): { domains: string[]; invalid: string[] } {
+  const domains = new Set<string>();
+  const invalid: string[] = [];
+  for (const line of raw.split(/\r?\n|,/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const domain = normalizeDomain(trimmed);
+    if (domain) domains.add(domain);
+    else invalid.push(trimmed);
+  }
+  return { domains: Array.from(domains), invalid };
+}
+
+type DomainListKey = 'alwaysTranslateDomains' | 'neverTranslateDomains' | 'selectionDisabledDomains';
+
+/**
+ * 只提交被编辑过的域名列表字段，未改动的列表沿用存储中的最新值；
+ * 无法解析的行不保存并在提示中列出。
+ */
+async function saveDomainTextareas(fields: [string, DomainListKey][], msgId: string) {
+  const msgEl = $(msgId);
+  const patch: Partial<InkTransSettings> = {};
+  const invalid: string[] = [];
+  const saved: string[] = [];
+  for (const [id, key] of fields) {
+    if (!dirtyTextareas.has(id)) continue;
+    const parsed = parseDomainLines(($(id) as HTMLTextAreaElement).value);
+    patch[key] = parsed.domains;
+    invalid.push(...parsed.invalid);
+    saved.push(id);
+  }
+  if (saved.length) {
+    try {
+      await patchSettings(patch);
+    } catch (err) {
+      msgEl.textContent = t('domains.saveFailed', {
+        error: localizeRuntimeText(err instanceof Error ? err.message : String(err), locale),
+      });
+      return;
+    }
+    for (const id of saved) dirtyTextareas.delete(id);
+    renderFormValues();
+  }
+  msgEl.textContent = invalid.length
+    ? t('domains.savedWithInvalid', { list: invalid.join(t('common.listSep')) })
+    : saved.length
+      ? t('domains.saved')
+      : t('domains.noChanges');
+  setTimeout(() => {
+    msgEl.textContent = '';
+  }, invalid.length ? 8000 : 1500);
 }
 
 async function patchSettings(patch: Partial<InkTransSettings>) {
@@ -682,6 +801,10 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       if (btn.dataset.section) switchSection(btn.dataset.section);
     });
+  });
+
+  $('opt-ui-locale').addEventListener('change', (e) => {
+    void patchSettings({ uiLocale: (e.target as HTMLSelectElement).value as UILocale });
   });
 
   $('btn-unload-all').addEventListener('click', async () => {
@@ -717,7 +840,7 @@ function bindEvents() {
   // Chrome warmup
   $('btn-chrome-warmup').addEventListener('click', async () => {
     const detail = $('chrome-detail');
-    detail.textContent = '正在请求 Chrome 下载 / 预热语言包...';
+    detail.textContent = t('chrome.warmingUp');
     try {
       const src =
         settings.sourceLang === 'auto'
@@ -730,12 +853,19 @@ function bindEvents() {
         sourceLang: src,
         targetLang: settings.targetLang,
       });
-      detail.textContent = `预热成功（${src} → ${settings.targetLang}，耗时 ${res.durationMs} ms，样例：${res.translatedText}）`;
+      detail.textContent = t('chrome.warmupOk', {
+        src,
+        tgt: settings.targetLang,
+        ms: res.durationMs,
+        sample: res.translatedText,
+      });
       const state = await sendBg<AppStateResponse>({ type: 'GET_STATE' });
       chromeStatus = state.chromeStatus;
       renderChromeCard();
     } catch (err) {
-      detail.textContent = `预热失败：${err instanceof Error ? err.message : String(err)}`;
+      detail.textContent = t('chrome.warmupFailed', {
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   });
 
@@ -767,7 +897,7 @@ function bindEvents() {
     } catch (err) {
       const el = $('kokoro-error');
       el.classList.remove('hidden');
-      el.textContent = err instanceof Error ? err.message : String(err);
+      el.textContent = localizeRuntimeText(err instanceof Error ? err.message : String(err), locale);
     }
   });
   $('btn-kokoro-preview').addEventListener('click', async () => {
@@ -782,7 +912,7 @@ function bindEvents() {
     } catch (err) {
       const el = $('kokoro-error');
       el.classList.remove('hidden');
-      el.textContent = err instanceof Error ? err.message : String(err);
+      el.textContent = localizeRuntimeText(err instanceof Error ? err.message : String(err), locale);
     }
   });
   $('btn-kokoro-stop').addEventListener('click', async () => {
@@ -906,23 +1036,25 @@ function bindEvents() {
     void patchSettings({ hoverTriggerKey: (e.target as HTMLSelectElement).value as HoverTriggerKey });
   });
 
-  $('btn-save-domains').addEventListener('click', async () => {
-    const always = parseDomainLines(($('txt-always-domains') as HTMLTextAreaElement).value);
-    const never = parseDomainLines(($('txt-never-domains') as HTMLTextAreaElement).value);
-    await patchSettings({ alwaysTranslateDomains: always, neverTranslateDomains: never });
-    $('domain-save-msg').textContent = '已保存';
-    setTimeout(() => {
-      $('domain-save-msg').textContent = '';
-    }, 1500);
+  for (const id of ['txt-always-domains', 'txt-never-domains', 'txt-sel-disabled']) {
+    $(id).addEventListener('input', () => dirtyTextareas.add(id));
+  }
+  $('btn-save-domains').addEventListener('click', () => {
+    void saveDomainTextareas(
+      [
+        ['txt-always-domains', 'alwaysTranslateDomains'],
+        ['txt-never-domains', 'neverTranslateDomains'],
+      ],
+      'domain-save-msg',
+    );
   });
 
   // Selection & input
   $('opt-selection').addEventListener('change', (e) => {
     void patchSettings({ selectionPopupEnabled: (e.target as HTMLInputElement).checked });
   });
-  $('btn-save-sel-domains').addEventListener('click', async () => {
-    const list = parseDomainLines(($('txt-sel-disabled') as HTMLTextAreaElement).value);
-    await patchSettings({ selectionDisabledDomains: list });
+  $('btn-save-sel-domains').addEventListener('click', () => {
+    void saveDomainTextareas([['txt-sel-disabled', 'selectionDisabledDomains']], 'sel-domain-save-msg');
   });
   $('opt-input-translate').addEventListener('change', (e) => {
     void patchSettings({ inputTranslateEnabled: (e.target as HTMLInputElement).checked });
@@ -961,11 +1093,13 @@ function bindEvents() {
     const source = srcEl.value.trim();
     const target = tgtEl.value.trim();
     if (!source || !target) return;
-    glossary = [
-      { id: `g_${Date.now()}`, source, target },
-      ...glossary.filter((g) => g.source.toLowerCase() !== source.toLowerCase()),
-    ];
-    await sendBg({ type: 'SAVE_GLOSSARY', entries: glossary });
+    // 同原文的旧词条由后台在写锁内替换，避免整表写回覆盖其他页面的改动
+    const entry: GlossaryEntry = {
+      id: `g_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      source,
+      target,
+    };
+    glossary = await sendBg<GlossaryEntry[]>({ type: 'GLOSSARY_UPSERT', entry });
     srcEl.value = '';
     tgtEl.value = '';
     renderGlossary();
@@ -989,7 +1123,8 @@ function initRewardCard() {
 }
 
 async function init() {
-  populateStaticSelects();
+  // 先按浏览器语言渲染静态文案，读到设置后若 uiLocale 不同再切换
+  syncLocale();
   bindEvents();
   initRewardCard();
   connectPort();
@@ -1015,6 +1150,23 @@ async function init() {
   } catch (err) {
     console.error('Failed to load InkTrans options state:', err);
   }
+
+  // 其他页面（工作台、划词胶囊等）改动设置后同步本地快照，避免旧快照覆盖新值
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    const glossaryChange = changes[STORAGE_KEYS.GLOSSARY];
+    if (glossaryChange) {
+      // 其他页面增删术语后刷新列表；新增词条的输入框不在列表内，不受影响
+      glossary = Array.isArray(glossaryChange.newValue)
+        ? (glossaryChange.newValue as GlossaryEntry[])
+        : [];
+      renderGlossary();
+    }
+    const change = changes[STORAGE_KEYS.SETTINGS];
+    if (!change?.newValue) return;
+    settings = mergeSettings(change.newValue as Partial<InkTransSettings>);
+    renderAll();
+  });
 }
 
 void init();

@@ -102,6 +102,8 @@ export interface TranslateResult {
   tokensGenerated?: number;
   tokensPerSec?: number;
   cached?: boolean;
+  // 推理被中断（用户取消或模型被卸载）时为 true，译文不完整，不得写入缓存或历史
+  aborted?: boolean;
 }
 
 export type ModelLifecycleState =
@@ -128,6 +130,8 @@ export interface ModelStatus {
   gpuName: string;
   error?: string;
   lastUsedAt?: number;
+  // 当前镜像下未缓存、但另一镜像下已有缓存（切换镜像后需重新下载）
+  otherMirrorCached?: boolean;
 }
 
 export interface AllModelsStatus {
@@ -150,6 +154,8 @@ export interface KokoroStatus {
   cached: boolean;
   speaking: boolean;
   error?: string;
+  // 当前镜像下未缓存、但另一镜像下已有缓存（切换镜像后需重新下载）
+  otherMirrorCached?: boolean;
 }
 
 export type ChromeApiAvailability =

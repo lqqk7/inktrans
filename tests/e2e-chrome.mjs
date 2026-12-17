@@ -214,6 +214,8 @@ async function run() {
         await chrome.runtime.sendMessage({
           type: 'UPDATE_SETTINGS',
           patch: {
+            // 设置页断言按中文文案检查，固定界面语言
+            uiLocale: 'zh',
             engine: 'chrome',
             localModelId: 'hy-mt-1.8b',
             enabledLocalModels: ['hy-mt-1.8b'],
@@ -507,8 +509,16 @@ async function run() {
         const ed = document.getElementById('editor');
         ed.focus();
         ed.textContent = '今天天气真不错';
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(ed);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        // 模拟真实输入：keydown 未被拦截时才插入空格
         for (let i = 0; i < 3; i++) {
-          ed.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }));
+          const ev = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true });
+          if (ed.dispatchEvent(ev)) document.execCommand('insertText', false, ' ');
         }
       })()`);
 
@@ -847,6 +857,7 @@ async function run() {
             qwenHasEnable: Boolean(qwenCard?.querySelector('.btn-model-enable')),
             qwenHasUnload: Boolean(qwenCard?.querySelector('.btn-model-unload')),
             qwenHasDelete: Boolean(qwenCard?.querySelector('.btn-model-delete')),
+            qwenPill: qwenCard?.querySelector('.state-pill')?.textContent || '',
             tgPill: tgCard?.querySelector('.state-pill')?.textContent || '',
             tgHasUnload: Boolean(tgCard?.querySelector('.btn-model-unload')),
             tgHasDelete: Boolean(tgCard?.querySelector('.btn-model-delete')),
@@ -857,8 +868,10 @@ async function run() {
       assert.equal(residentSnap.hyHasUnload, true);
       assert.equal(residentSnap.hyHasDelete, true);
       assert.equal(residentSnap.qwenHasEnable, true);
-      assert.equal(residentSnap.qwenHasUnload, true);
-      assert.equal(residentSnap.qwenHasDelete, true);
+      // 是否已下载取决于测试 profile 的缓存
+      const qwenDownloaded = !residentSnap.qwenPill.includes('未下载');
+      assert.equal(residentSnap.qwenHasUnload, qwenDownloaded);
+      assert.equal(residentSnap.qwenHasDelete, qwenDownloaded);
       const tgDownloaded = !residentSnap.tgPill.includes('未下载');
       assert.equal(residentSnap.tgHasUnload, tgDownloaded);
       assert.equal(residentSnap.tgHasDelete, tgDownloaded);
