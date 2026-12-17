@@ -37,7 +37,7 @@
 优先翻译眼前的段落，向下滚动时继续翻译新内容。译文可以放在原文上方或下方，也能同步翻译标签页标题。按住 Alt（Mac 上为 Option）悬停即可只翻一段。常读的网站可以设为始终翻译或从不翻译。
 
 2. 划词翻译与朗读
-选中文字，直接在旁边的工具条上快翻、换模型精翻、复制或朗读。下载 Kokoro-82M 英语语音模型后，可离线使用 10 种英美音色。也可调用系统语音，是否联网取决于所选音色。
+选中文字，直接在旁边的工具条上快翻、换模型精翻、复制或朗读。下载 Kokoro-82M 英语语音模型后，可离线使用 10 种英美音色。也可调用本机离线系统音色朗读。
 
 3. 输入框原地翻译
 在外语网页上用中文写好回复，按 Alt+E 或连按三次空格，墨译会根据网页语言把输入框里的文字替换为译文。检查后再自行发送，支持普通输入框和部分富文本编辑器。
@@ -78,7 +78,7 @@ Five ways to translate without leaving the page
 InkTrans translates visible paragraphs first and continues as you scroll. Place the translation above or below the original, translate tab titles and set sites to always or never translate. Hold Alt (Option on Mac) and hover to translate just one paragraph.
 
 2. Select text and listen
-Use the selection toolbar to get a quick translation, try a different model, copy text or hear it aloud. Download Kokoro-82M for offline English speech with 10 US and UK voices. System voices are also available and may require an internet connection.
+Use the selection toolbar to get a quick translation, try a different model, copy text or hear it aloud. Download Kokoro-82M for offline English speech with 10 US and UK voices. On-device system voices are also supported.
 
 3. Write in another language
 Draft a reply in your own language. Press Alt+E or tap the space bar three times to translate it in place using the page language as the target. Review the result before sending. Works in standard text fields and supported rich text editors.
@@ -162,14 +162,6 @@ Hosts translation and speech synthesis in an offscreen document, runs local mode
 Adds right-click context menu shortcuts to toggle bilingual page translation, translate selected text, toggle the floating panel, and open the Settings Center.
 ```
 
-`activeTab`
-
-```text
-在用户触发快捷键或右键菜单时，与当前活动标签页通信以切换网页双语翻译或呼出网页浮窗。
-
-Communicates with the currently active tab when the user invokes a keyboard shortcut or context menu action to toggle bilingual page translation or the floating panel.
-```
-
 主机权限 `https://huggingface.co/*`、`https://*.hf.co/*`、`https://hf-mirror.com/*`、`https://*.hf-mirror.com/*`
 
 ```text
@@ -209,7 +201,7 @@ InkTrans bundles its JavaScript and WebAssembly runtime with the extension. The 
 | 网站内容 | 在本机处理网页段落、选区、输入文字和可读取的字幕。自动翻译也可由已保存的网站规则触发。 |
 | 翻译历史 | 划词、输入框和浮窗翻译可保存原文与译文，最近记录去重后最多保留 200 条。整页翻译和字幕不写入此历史。用户可从浮窗清空历史。 |
 | 本地配置 | 语言偏好、网站规则、术语表和模型设置保存在浏览器本地。下载的模型文件可在设置中删除。 |
-| 朗读 | 可选本地英语语音模型。系统朗读调用浏览器语音接口，未强制限定离线音色。 |
+| 朗读 | 可选本地英语语音模型，首次使用时从模型镜像下载约 88 MB。系统朗读仅使用本机离线音色，无本机音色时不朗读。 |
 | 账号与统计 | 使用扩展无需登录。扩展不含广告或行为分析功能，赞赏为自愿操作。 |
 
 按后台数据类型定义核对上述行为，尤其要区分本地翻译、保存历史与系统朗读。提交前确认隐私政策与实际处理方式一致，并逐项确认数据销售或转移、用途限制和信用评估相关声明。
@@ -250,4 +242,5 @@ Use desktop Chrome 138+ with built-in translation available. Allow any requested
 | 再次提审 | 已通过 | 中英文商品页均可公开访问 |
 | 商店公开发布 | 已上架 | [Chrome 应用商店](https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb) · 0.4.0 |
 | 安装入口 | 已更新 | 中英文 README 已添加商店徽章和安装链接，[v0.4.0 发布说明](https://github.com/lqqk7/inktrans/releases/tag/v0.4.0) 已同步提供商店及手动安装方式 |
-| 0.4.3 更新 | 待提审 | 缺陷与安全修复、界面中英双语；移除未使用的 `activeTab` 权限，工作台资源启用 `use_dynamic_url`；隐私说明补充 Kokoro 首次朗读下载与系统朗读仅用本机音色 |
+| [GitHub v0.4.3](https://github.com/lqqk7/inktrans/releases/tag/v0.4.3) | 已发布 | 安装包 `release/inktrans-0.4.3.zip` |
+| 0.4.3 商店更新 | 审核中 | 缺陷与安全修复、界面中英双语；移除未使用的 `activeTab` 权限，工作台资源启用 `use_dynamic_url`；隐私说明补充 Kokoro 首次朗读下载与系统朗读仅用本机音色 |
