@@ -631,8 +631,40 @@ function renderFormValues() {
   ($('opt-subtitle-size') as HTMLSelectElement).value = settings.subtitleFontSize;
 }
 
+// 正在编辑的词条及草稿；列表因其他页面改动重绘时保留草稿
+let glossaryEditing: { id: string; source: string; target: string } | null = null;
+// 最近一次失败的原始错误，切换语言时重新本地化
+let glossaryError: { key: 'glossary.failed' | 'glossary.fieldsRequired'; raw?: string } | null = null;
+
+function renderGlossaryMsg() {
+  const el = $('opt-glossary-msg');
+  el.classList.toggle('hidden', !glossaryError);
+  el.textContent = !glossaryError
+    ? ''
+    : glossaryError.key === 'glossary.failed'
+      ? t('glossary.failed', { error: localizeRuntimeText(glossaryError.raw, locale) })
+      : t('glossary.fieldsRequired');
+}
+
+/** 执行一次术语表写入，失败时在列表上方提示。 */
+async function runGlossaryOp(msg: Record<string, unknown>): Promise<boolean> {
+  try {
+    glossary = await sendBg<GlossaryEntry[]>(msg);
+    glossaryError = null;
+    return true;
+  } catch (err) {
+    glossaryError = { key: 'glossary.failed', raw: err instanceof Error ? err.message : String(err) };
+    return false;
+  } finally {
+    renderGlossaryMsg();
+  }
+}
+
 function renderGlossary() {
   const box = $('opt-glossary-list');
+  renderGlossaryMsg();
+  // 正在编辑的词条已被其他页面删除时退出编辑
+  if (glossaryEditing && !glossary.some((g) => g.id === glossaryEditing!.id)) glossaryEditing = null;
   if (!glossary.length) {
     box.innerHTML = `<div class="muted small">${escapeHtml(t('glossary.empty'))}</div>`;
     return;
@@ -641,16 +673,79 @@ function renderGlossary() {
   for (const item of glossary) {
     const row = document.createElement('div');
     row.className = 'data-row';
-    row.innerHTML = `<div><strong>${escapeHtml(item.source)}</strong> → ${escapeHtml(item.target)}</div>`;
-    const del = document.createElement('button');
-    del.className = 'btn-ghost-danger';
-    del.textContent = t('glossary.delete');
-    del.addEventListener('click', async () => {
-      // 单条删除由后台在写锁内基于最新列表处理，不会覆盖其他页面的改动
-      glossary = await sendBg<GlossaryEntry[]>({ type: 'GLOSSARY_DELETE', id: item.id });
-      renderGlossary();
-    });
-    row.appendChild(del);
+    const actions = document.createElement('div');
+    actions.className = 'row-actions';
+    const button = (cls: string, label: string, onClick: () => void) => {
+      const b = document.createElement('button');
+      b.className = cls;
+      b.textContent = label;
+      b.addEventListener('click', onClick);
+      actions.appendChild(b);
+      return b;
+    };
+
+    if (glossaryEditing?.id === item.id) {
+      const draft = glossaryEditing;
+      const fields = document.createElement('div');
+      fields.className = 'glossary-edit';
+      const srcInput = document.createElement('input');
+      srcInput.type = 'text';
+      srcInput.value = draft.source;
+      srcInput.placeholder = t('glossary.srcPlaceholder');
+      srcInput.addEventListener('input', () => (draft.source = srcInput.value));
+      const tgtInput = document.createElement('input');
+      tgtInput.type = 'text';
+      tgtInput.value = draft.target;
+      tgtInput.placeholder = t('glossary.tgtPlaceholder');
+      tgtInput.addEventListener('input', () => (draft.target = tgtInput.value));
+      fields.append(srcInput, tgtInput);
+      row.appendChild(fields);
+
+      const save = async () => {
+        const source = draft.source.trim();
+        const target = draft.target.trim();
+        if (!source || !target) {
+          glossaryError = { key: 'glossary.fieldsRequired' };
+          renderGlossaryMsg();
+          return;
+        }
+        // 按 id 原位更新，后台在写锁内处理
+        const ok = await runGlossaryOp({
+          type: 'GLOSSARY_UPSERT',
+          entry: { ...item, source, target },
+        });
+        if (ok) glossaryEditing = null;
+        renderGlossary();
+      };
+      for (const input of [srcInput, tgtInput]) {
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') void save();
+          if (e.key === 'Escape') {
+            glossaryEditing = null;
+            renderGlossary();
+          }
+        });
+      }
+      button('btn-ink', t('glossary.save'), () => void save());
+      button('btn-outline', t('glossary.cancel'), () => {
+        glossaryEditing = null;
+        renderGlossary();
+      });
+    } else {
+      const text = document.createElement('div');
+      text.innerHTML = `<strong>${escapeHtml(item.source)}</strong> → ${escapeHtml(item.target)}`;
+      row.appendChild(text);
+      button('btn-outline', t('glossary.edit'), () => {
+        glossaryEditing = { id: item.id, source: item.source, target: item.target };
+        renderGlossary();
+      });
+      button('btn-ghost-danger', t('glossary.delete'), async () => {
+        // 单条删除由后台在写锁内基于最新列表处理，不会覆盖其他页面的改动
+        await runGlossaryOp({ type: 'GLOSSARY_DELETE', id: item.id });
+        renderGlossary();
+      });
+    }
+    row.appendChild(actions);
     box.appendChild(row);
   }
 }
@@ -1092,16 +1187,22 @@ function bindEvents() {
     const tgtEl = $('opt-gloss-tgt') as HTMLInputElement;
     const source = srcEl.value.trim();
     const target = tgtEl.value.trim();
-    if (!source || !target) return;
+    if (!source || !target) {
+      glossaryError = { key: 'glossary.fieldsRequired' };
+      renderGlossaryMsg();
+      return;
+    }
     // 同原文的旧词条由后台在写锁内替换，避免整表写回覆盖其他页面的改动
     const entry: GlossaryEntry = {
       id: `g_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       source,
       target,
     };
-    glossary = await sendBg<GlossaryEntry[]>({ type: 'GLOSSARY_UPSERT', entry });
-    srcEl.value = '';
-    tgtEl.value = '';
+    // 失败时保留输入，便于重试
+    if (await runGlossaryOp({ type: 'GLOSSARY_UPSERT', entry })) {
+      srcEl.value = '';
+      tgtEl.value = '';
+    }
     renderGlossary();
   });
   $('btn-opt-clear-history').addEventListener('click', async () => {

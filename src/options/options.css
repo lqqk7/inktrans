@@ -742,6 +742,29 @@ button {
   gap: 12px;
 }
 
+.glossary-msg {
+  margin-top: 8px;
+  color: #c0472f;
+}
+
+.data-row .glossary-edit {
+  display: flex;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.data-row .glossary-edit input {
+  flex: 1;
+  min-width: 0;
+}
+
+.data-row .row-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .hist-card {
   background: var(--bg);
   border: 1px solid var(--border);

@@ -66,6 +66,7 @@ export class InputTranslator {
   private busy = false;
   private toastEl: HTMLDivElement | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private toastRender: (() => string) | null = null;
 
   constructor(settings: InkTransSettings) {
     this.settings = settings;
@@ -74,6 +75,10 @@ export class InputTranslator {
 
   public updateSettings(next: InkTransSettings) {
     this.settings = next;
+    // 提示显示期间切换界面语言时，按新语言重绘
+    if (this.toastRender && this.toastEl?.style.opacity === '1') {
+      this.toastEl.textContent = this.toastRender();
+    }
   }
 
   private isEligibleTarget(el: Element | null): el is HTMLElement {
@@ -173,7 +178,8 @@ export class InputTranslator {
     return stripTrailingSpaces ? raw.replace(TRAILING_SPACES_RE, '') : raw;
   }
 
-  private showToast(anchor: HTMLElement, text: string, isError = false) {
+  private showToast(anchor: HTMLElement, render: () => string, isError = false) {
+    this.toastRender = render;
     if (!this.toastEl) {
       this.toastEl = document.createElement('div');
       this.toastEl.style.cssText = [
@@ -197,7 +203,7 @@ export class InputTranslator {
     this.toastEl.style.left = `${left}px`;
     this.toastEl.style.background = isError ? '#c84b31' : '#191c24';
     this.toastEl.style.color = '#faf8f3';
-    this.toastEl.textContent = text;
+    this.toastEl.textContent = render();
     this.toastEl.style.opacity = '1';
 
     if (this.toastTimer) clearTimeout(this.toastTimer);
@@ -262,8 +268,9 @@ export class InputTranslator {
       settings: this.settings,
     });
     const engine = resolveEngineForScene(this.settings, 'input');
-    const lang = langName(targetLang);
-    this.showToast(el, t(matchedPageLang ? 'input.translatingMatched' : 'input.translating', { lang }));
+    this.showToast(el, () =>
+      t(matchedPageLang ? 'input.translatingMatched' : 'input.translating', { lang: langName(targetLang) }),
+    );
 
     try {
       const resp = (await chrome.runtime.sendMessage({
@@ -282,7 +289,8 @@ export class InputTranslator {
       })) as { ok: true; data: TranslateResult } | { ok: false; error: string };
 
       if (!resp || !resp.ok) {
-        throw new Error(resp?.error ? localizeRuntimeText(resp.error, contentLocale()) : t('common.translateFailed'));
+        // 保留原始错误，显示时按当前语言本地化
+        throw new Error(resp?.error || '');
       }
 
       const translated = resp.data.translatedText.trim();
@@ -293,18 +301,24 @@ export class InputTranslator {
           this.isFocusWithin(el) &&
           this.normalizeSnapshot(this.getEditableText(el), stripTrailingSpaces) === snapshot;
         if (!unchanged) {
-          this.showToast(el, t('input.contentChanged'), true);
+          this.showToast(el, () => t('input.contentChanged'), true);
           return;
         }
         this.setEditableText(el, translated);
         const speed = resp.data.tokensPerSec ? ` · ${resp.data.tokensPerSec} tok/s` : '';
         const stats = `${resp.data.durationMs}ms${speed}`;
-        this.showToast(el, t(matchedPageLang ? 'input.doneMatched' : 'input.done', { lang, stats }));
+        this.showToast(el, () =>
+          t(matchedPageLang ? 'input.doneMatched' : 'input.done', { lang: langName(targetLang), stats }),
+        );
       }
     } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
       this.showToast(
         el,
-        t('common.translateFailedWith', { error: err instanceof Error ? err.message : String(err) }),
+        () =>
+          raw
+            ? t('common.translateFailedWith', { error: localizeRuntimeText(raw, contentLocale()) })
+            : t('common.translateFailed'),
         true,
       );
     } finally {

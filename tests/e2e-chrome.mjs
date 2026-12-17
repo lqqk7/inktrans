@@ -836,6 +836,29 @@ async function run() {
       assert.equal(optSnap.hasDeviceAdvice, true);
       assert.equal(optSnap.hasSceneChips, true);
 
+      // 术语表：通过设置页界面新增、编辑、删除单条词条
+      await evalOpt(`(() => {
+        document.getElementById('opt-gloss-src').value = 'E2E-Term';
+        document.getElementById('opt-gloss-tgt').value = '端到端一';
+        document.getElementById('btn-opt-gloss-add').click();
+      })()`);
+      const findRow = (text) => `[...document.querySelectorAll('#opt-glossary-list .data-row')].find((r) => r.textContent.includes(${JSON.stringify(text)}))`;
+      await waitUntil(() => evalOpt(`Boolean(${findRow('E2E-Term')})`), 5000);
+      await evalOpt(`${findRow('E2E-Term')}.querySelector('.row-actions .btn-outline').click()`);
+      await evalOpt(`(() => {
+        const inputs = document.querySelectorAll('#opt-glossary-list .glossary-edit input');
+        inputs[1].value = '端到端二';
+        inputs[1].dispatchEvent(new Event('input'));
+        document.querySelector('#opt-glossary-list .row-actions .btn-ink').click();
+      })()`);
+      const edited = await waitUntil(
+        () => evalOpt(`(() => { const r = ${findRow('E2E-Term')}; return r && !r.querySelector('input') && r.textContent.includes('端到端二') ? true : null; })()`),
+        5000,
+      );
+      assert.equal(edited, true);
+      await evalOpt(`${findRow('E2E-Term')}.querySelector('.btn-ghost-danger').click()`);
+      await waitUntil(() => evalOpt(`${findRow('E2E-Term')} ? null : true`), 5000);
+
       // Verify three-state lifecycle UI on downloaded vs un-downloaded models:
       // 1) Enable downloaded HY-MT 1.8B -> loads resident into VRAM
       await evalOpt(`(() => {

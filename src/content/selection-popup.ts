@@ -59,6 +59,7 @@ export class SelectionPopup {
   private speakToken = 0;
   private hintEl: HTMLDivElement | null = null;
   private hintTimer: ReturnType<typeof setTimeout> | null = null;
+  private hintRender: (() => string) | null = null;
   private appliedLocale = contentLocale();
   // 卡片底栏与正文状态文案的渲染函数，界面语言变化时重新执行；正文为译文时为 null
   private metaRender: (() => string) | null = null;
@@ -85,6 +86,10 @@ export class SelectionPopup {
   // 界面语言变化时逐项刷新已构建界面的文案，不中断进行中的翻译与朗读
   private applyLocale() {
     this.appliedLocale = contentLocale();
+    // 短暂提示显示期间也按新语言重绘
+    if (this.hintRender && this.hintEl?.style.display === 'block') {
+      this.hintEl.textContent = this.hintRender();
+    }
     if (!this.bar || !this.moreMenu || !this.card) return;
     const setTitle = (root: ParentNode, selector: string, text: string) => {
       const el = root.querySelector<HTMLElement>(selector);
@@ -751,6 +756,7 @@ export class SelectionPopup {
       return;
     }
     if (!this.hintEl || !this.bar) return;
+    this.hintRender = render;
     this.hintEl.textContent = render();
     this.hintEl.style.left = this.bar.style.left;
     this.hintEl.style.top = `${(parseFloat(this.bar.style.top) || 0) + 42}px`;
