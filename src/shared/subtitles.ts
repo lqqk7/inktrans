@@ -295,3 +295,81 @@ export function findActiveCueIndex(
   }
   return -1;
 }
+
+function formatSrtTimestamp(ms: number): string {
+  const safe = Math.max(0, Math.round(ms));
+  const h = Math.floor(safe / 3600000);
+  const m = Math.floor((safe % 3600000) / 60000);
+  const s = Math.floor((safe % 60000) / 1000);
+  const milli = safe % 1000;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')},${String(milli).padStart(3, '0')}`;
+}
+
+function formatShortTimestamp(ms: number): string {
+  const safe = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * Exports cues & translations as standard SubRip (.srt).
+ */
+export function exportSubtitlesAsSrt(
+  cues: readonly SubtitleCue[],
+  translations: ReadonlyMap<string, string>,
+  mode: 'bilingual' | 'target-only' = 'bilingual',
+): string {
+  const blocks: string[] = [];
+  let seq = 1;
+  for (const cue of cues) {
+    const trans = (translations.get(cue.id) ?? '').trim();
+    const lines =
+      mode === 'target-only'
+        ? [trans || cue.text]
+        : trans && trans !== cue.text
+          ? [trans, cue.text]
+          : [cue.text];
+    blocks.push(
+      `${seq++}\n${formatSrtTimestamp(cue.startMs)} --> ${formatSrtTimestamp(cue.endMs)}\n${lines.join('\n')}`,
+    );
+  }
+  return `${blocks.join('\n\n')}\n`;
+}
+
+/**
+ * Exports cues & translations as timestamped Markdown notes.
+ */
+export function exportSubtitlesAsMarkdown(
+  cues: readonly SubtitleCue[],
+  translations: ReadonlyMap<string, string>,
+  meta?: { title?: string; url?: string; mode?: 'bilingual' | 'target-only' },
+): string {
+  const mode = meta?.mode ?? 'bilingual';
+  const out: string[] = [];
+  if (meta?.title) {
+    out.push(`# ${meta.title}`);
+  } else {
+    out.push('# Video Subtitles');
+  }
+  if (meta?.url) {
+    out.push(`> ${meta.url}`);
+  }
+  out.push('');
+
+  for (const cue of cues) {
+    const ts = formatShortTimestamp(cue.startMs);
+    const trans = (translations.get(cue.id) ?? '').trim();
+    if (mode === 'target-only') {
+      out.push(`- **[${ts}]** ${trans || cue.text}`);
+    } else if (trans && trans !== cue.text) {
+      out.push(`- **[${ts}]** ${trans}  \n  ${cue.text}`);
+    } else {
+      out.push(`- **[${ts}]** ${cue.text}`);
+    }
+  }
+  return `${out.join('\n')}\n`;
+}

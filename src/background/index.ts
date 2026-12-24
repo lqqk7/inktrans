@@ -1,3 +1,8 @@
+import {
+  listLocalOpenAiModels,
+  translateWithLocalOpenAi,
+} from '../engines/local-openai.js';
+import { parseBackupPayload } from '../shared/backup.js';
 import type {
   AppStateResponse,
   RuntimeMessage,
@@ -11,14 +16,19 @@ import { normalizeDomain, resolveEngineForScene } from '../shared/rules.js';
 import {
   appendHistory,
   clearHistory,
+  clearVocab,
   getGlossary,
   getHistory,
   getSettings,
+  getVocab,
   saveGlossary,
   saveSettings,
+  saveVocab,
   updateGlossary,
   updateSettings,
+  updateVocab,
   upsertGlossaryEntry,
+  upsertVocabEntry,
 } from '../shared/storage.js';
 import type {
   AllModelsStatus,
@@ -28,6 +38,7 @@ import type {
   KokoroStatus,
   TranslateRequest,
   TranslateResult,
+  VocabItem,
 } from '../shared/types.js';
 
 const OFFSCREEN_URL = 'offscreen.html';
@@ -38,9 +49,16 @@ const translationCache = new Map<string, TranslateResult>();
 
 const streamPortsByRequest = new Map<string, chrome.runtime.Port>();
 const connectedPorts = new Set<chrome.runtime.Port>();
+const localOpenAiAborts = new Map<string, AbortController>();
 
-function cacheKey(req: TranslateRequest, engine: EngineId, glossaryHash: string): string {
-  return `${engine}|${req.sourceLang}|${req.targetLang}|${glossaryHash}|${req.text}`;
+function cacheKey(
+  req: TranslateRequest,
+  engine: EngineId,
+  glossaryHash: string,
+  styleKey: string,
+  ctxKey: string,
+): string {
+  return `${engine}|${req.sourceLang}|${req.targetLang}|${styleKey}|${ctxKey}|${glossaryHash}|${req.text}`;
 }
 
 function getCache(key: string): TranslateResult | undefined {
@@ -106,7 +124,9 @@ const CONTENT_ALLOWED_MESSAGES = new Set<RuntimeMessage['type']>([
   'KOKORO_SPEAK',
   'KOKORO_STOP',
   'OPEN_OPTIONS_PAGE',
+  'OPEN_PDF_READER',
   'SET_DOMAIN_POLICY',
+  'VOCAB_ADD',
 ]);
 
 // 仅由 offscreen 发出的内部转发消息
@@ -155,6 +175,37 @@ function sanitizeGlossaryEntry(raw: unknown): GlossaryEntry {
   const entry: GlossaryEntry = { id, source, target };
   if (typeof e.caseSensitive === 'boolean') entry.caseSensitive = e.caseSensitive;
   return entry;
+}
+
+function sanitizePageUrl(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol === 'http:' || u.protocol === 'https:') {
+      return u.href.slice(0, 500);
+    }
+  } catch {
+    // ignore non-http URLs
+  }
+  return '';
+}
+
+function sanitizeVocabItem(raw: unknown): VocabItem {
+  const v = (raw ?? {}) as Partial<VocabItem>;
+  const word = typeof v.word === 'string' ? v.word.trim().slice(0, 200) : '';
+  const translation = typeof v.translation === 'string' ? v.translation.trim().slice(0, 500) : '';
+  if (!word || !translation) throw new Error('无效生词');
+  return {
+    id: typeof v.id === 'string' && v.id.trim() ? v.id.trim() : `v_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    word,
+    translation,
+    context: typeof v.context === 'string' ? v.context.trim().slice(0, 500) : '',
+    sourceLang: typeof v.sourceLang === 'string' && v.sourceLang.trim() ? v.sourceLang.trim().slice(0, 16) : 'en',
+    targetLang: typeof v.targetLang === 'string' && v.targetLang.trim() ? v.targetLang.trim().slice(0, 16) : 'zh',
+    pageTitle: typeof v.pageTitle === 'string' ? v.pageTitle.trim().slice(0, 200) : '',
+    pageUrl: sanitizePageUrl(v.pageUrl),
+    createdAt: typeof v.createdAt === 'number' && Number.isFinite(v.createdAt) ? v.createdAt : Date.now(),
+  };
 }
 
 async function applyDomainPolicy(
@@ -225,30 +276,93 @@ async function executeTranslate(req: TranslateRequest): Promise<TranslateResult>
   const settings = await getSettings();
   const glossary = req.useGlossary === false ? [] : await getGlossary();
   const engine: EngineId = resolveEngineForScene(settings, req.scene, req.engine);
+  const style = req.style ?? settings.translationStyle ?? 'general';
+  const contextHint = settings.usePageContext !== false ? req.contextHint : undefined;
+  const usesLlm = isLocalModelId(engine) || engine === 'local-openai';
   const glossaryHash =
-    isLocalModelId(engine) && glossary.length > 0
+    usesLlm && glossary.length > 0
       ? glossary.map((g) => `${g.source}=${g.target}`).join(';')
       : '';
+  const modelKey = engine === 'local-openai' ? `local-openai:${settings.localOpenAi.model}` : engine;
 
-  const key = cacheKey(req, engine, glossaryHash);
+  const key = cacheKey(
+    req,
+    engine,
+    `${modelKey}|${glossaryHash}`,
+    usesLlm ? style : '',
+    usesLlm && contextHint ? contextHint.slice(0, 80) : '',
+  );
   const hit = getCache(key);
   if (hit && !req.stream) {
     return { ...hit, requestId: req.requestId, cached: true, durationMs: 0 };
   }
 
-  const result = await sendToOffscreen<TranslateResult>({
-    type: 'OFFSCREEN_TRANSLATE',
-    target: 'offscreen',
-    payload: {
-      ...req,
-      engine,
-      glossary,
-      mirror: settings.modelMirror,
-      modelDtype: settings.modelDtype,
-      maxResidentModels: settings.maxResidentModels,
-      autoUnloadMinutes: settings.autoUnloadMinutes,
-    },
-  });
+  let result: TranslateResult;
+  if (engine === 'local-openai') {
+    const controller = new AbortController();
+    localOpenAiAborts.set(req.requestId, controller);
+    try {
+      const res = await withServiceWorkerKeepAlive(
+        translateWithLocalOpenAi({
+          config: settings.localOpenAi,
+          text: req.text,
+          sourceLang: req.sourceLang,
+          targetLang: req.targetLang,
+          glossary,
+          style,
+          contextHint,
+          stream: req.stream,
+          signal: controller.signal,
+          onChunk: req.stream
+            ? (chunk, accumulated) => {
+                const port = streamPortsByRequest.get(req.requestId);
+                if (port) {
+                  try {
+                    port.postMessage({
+                      type: 'STREAM_CHUNK',
+                      requestId: req.requestId,
+                      chunk,
+                      accumulated,
+                    } satisfies StreamPortServerMessage);
+                  } catch {
+                    streamPortsByRequest.delete(req.requestId);
+                  }
+                }
+              }
+            : undefined,
+        }),
+      );
+      result = {
+        requestId: req.requestId,
+        translatedText: res.translatedText,
+        detectedSourceLang: res.detectedSourceLang,
+        targetLang: req.targetLang,
+        engine: 'local-openai',
+        durationMs: res.durationMs,
+        tokensGenerated: res.tokensGenerated,
+        tokensPerSec: res.tokensPerSec,
+        aborted: res.aborted,
+      };
+    } finally {
+      localOpenAiAborts.delete(req.requestId);
+    }
+  } else {
+    result = await sendToOffscreen<TranslateResult>({
+      type: 'OFFSCREEN_TRANSLATE',
+      target: 'offscreen',
+      payload: {
+        ...req,
+        engine,
+        glossary,
+        style,
+        contextHint,
+        mirror: settings.modelMirror,
+        modelDtype: settings.modelDtype,
+        maxResidentModels: settings.maxResidentModels,
+        autoUnloadMinutes: settings.autoUnloadMinutes,
+      },
+    });
+  }
 
   // 被中断的残缺译文不进缓存与历史，按失败处理
   if (result.aborted) {
@@ -296,6 +410,24 @@ async function openOptionsPage(section?: string) {
   await chrome.tabs.create({ url: targetUrl });
 }
 
+async function openPdfReaderPage() {
+  const baseUrl = chrome.runtime.getURL('pdf.html');
+  const contexts = await chrome.runtime.getContexts({
+    contextTypes: [chrome.runtime.ContextType.TAB],
+  });
+  const existing = contexts.find(
+    (c) => c.tabId >= 0 && c.frameId === 0 && c.documentUrl?.startsWith(baseUrl),
+  );
+  if (existing) {
+    await chrome.tabs.update(existing.tabId, { active: true });
+    if (existing.windowId >= 0) {
+      await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+    }
+    return;
+  }
+  await chrome.tabs.create({ url: baseUrl });
+}
+
 async function toggleFloatingPanelForTab(
   tabId?: number,
 ): Promise<{ mode: 'floating' | 'options'; open: boolean }> {
@@ -333,6 +465,7 @@ function buildContextMenus(locale: ResolvedLocale) {
       contexts: ['selection'],
     });
     chrome.contextMenus.create({ id: 'inktrans-toggle-float', title: title('inktrans-toggle-float'), contexts: ['all'] });
+    chrome.contextMenus.create({ id: 'inktrans-open-pdf', title: title('inktrans-open-pdf'), contexts: ['all'] });
     chrome.contextMenus.create({ id: 'inktrans-open-options', title: title('inktrans-open-options'), contexts: ['all'] });
   });
 }
@@ -418,6 +551,10 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     void toggleFloatingPanelForTab(tab?.id);
     return;
   }
+  if (info.menuItemId === 'inktrans-open-pdf') {
+    void openPdfReaderPage();
+    return;
+  }
   if (info.menuItemId === 'inktrans-open-options') {
     void openOptionsPage();
     return;
@@ -458,6 +595,8 @@ chrome.runtime.onConnect.addListener((port) => {
     for (const [reqId, p] of streamPortsByRequest.entries()) {
       if (p === port) {
         streamPortsByRequest.delete(reqId);
+        localOpenAiAborts.get(reqId)?.abort();
+        localOpenAiAborts.delete(reqId);
         sendToOffscreen({ type: 'OFFSCREEN_ABORT', target: 'offscreen', requestId: reqId }).catch(
           () => {},
         );
@@ -468,6 +607,8 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener((msg: StreamPortClientMessage) => {
     if (msg.type === 'STREAM_ABORT') {
       streamPortsByRequest.delete(msg.requestId);
+      localOpenAiAborts.get(msg.requestId)?.abort();
+      localOpenAiAborts.delete(msg.requestId);
       sendToOffscreen({
         type: 'OFFSCREEN_ABORT',
         target: 'offscreen',
@@ -593,10 +734,11 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
     try {
       switch (message.type) {
         case 'GET_STATE': {
-          const [settings, glossary, history] = await Promise.all([
+          const [settings, glossary, history, vocab] = await Promise.all([
             getSettings(),
             getGlossary(),
             getHistory(),
+            getVocab(),
           ]);
           const [chromeStatus, allModelsStatus, kokoroStatus] = await Promise.all([
             sendToOffscreen<ChromeEngineStatus>({
@@ -627,6 +769,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
             kokoroStatus,
             glossary,
             history,
+            vocab,
           };
           sendResponse({ ok: true, data: response });
           break;
@@ -824,9 +967,96 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
           sendResponse({ ok: true, data: [] });
           break;
         }
+        case 'GET_VOCAB': {
+          sendResponse({ ok: true, data: await getVocab() });
+          break;
+        }
+        case 'VOCAB_ADD': {
+          const item = sanitizeVocabItem(message.item);
+          const saved = await updateVocab((current) => upsertVocabEntry(current, item));
+          sendResponse({ ok: true, data: saved });
+          break;
+        }
+        case 'VOCAB_DELETE': {
+          if (typeof message.id !== 'string' || !message.id) throw new Error('无效生词');
+          const saved = await updateVocab((current) => current.filter((v) => v.id !== message.id));
+          sendResponse({ ok: true, data: saved });
+          break;
+        }
+        case 'SAVE_VOCAB': {
+          const sanitized = (Array.isArray(message.items) ? message.items : []).map(sanitizeVocabItem);
+          const saved = await saveVocab(sanitized);
+          sendResponse({ ok: true, data: saved });
+          break;
+        }
+        case 'CLEAR_VOCAB': {
+          await clearVocab();
+          sendResponse({ ok: true, data: [] });
+          break;
+        }
+        case 'LOCAL_OPENAI_LIST_MODELS': {
+          const settings = await getSettings();
+          const cfg = message.config ?? settings.localOpenAi;
+          const models = await listLocalOpenAiModels(cfg);
+          sendResponse({ ok: true, data: models });
+          break;
+        }
+        case 'IMPORT_BACKUP': {
+          const backup = parseBackupPayload(message.rawJson);
+          const nextSettings = await saveSettings(backup.settings);
+          let nextGlossary: GlossaryEntry[];
+          let nextVocab: VocabItem[];
+          if (message.mode === 'merge') {
+            nextGlossary = await updateGlossary((current) => {
+              let merged = [...current];
+              for (const g of backup.glossary) merged = upsertGlossaryEntry(merged, g);
+              return merged;
+            });
+            nextVocab = await updateVocab((current) => {
+              let merged = [...current];
+              for (const v of backup.vocab) merged = upsertVocabEntry(merged, v);
+              return merged;
+            });
+          } else {
+            nextGlossary = await saveGlossary(backup.glossary);
+            nextVocab = await saveVocab(backup.vocab);
+          }
+          translationCache.clear();
+          await broadcastSettings(nextSettings);
+          sendResponse({
+            ok: true,
+            data: {
+              settings: nextSettings,
+              glossary: nextGlossary,
+              vocab: nextVocab,
+            },
+          });
+          break;
+        }
         case 'OPEN_OPTIONS_PAGE': {
           await openOptionsPage(message.section);
           sendResponse({ ok: true });
+          break;
+        }
+        case 'OPEN_PDF_READER': {
+          await openPdfReaderPage();
+          sendResponse({ ok: true });
+          break;
+        }
+        case 'EXPORT_PAGE_SUBTITLES': {
+          // Embedded workbench iframe has frameId > 0 and shares the host webpage's tab.id
+          let targetTabId =
+            message.tabId ?? (sender.frameId && sender.frameId > 0 ? sender.tab?.id : undefined);
+          if (!targetTabId) {
+            const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+            targetTabId = active?.id;
+          }
+          if (!targetTabId) throw new Error('未找到当前活动标签页');
+          const res = await chrome.tabs.sendMessage(targetTabId, {
+            type: 'CONTENT_EXPORT_SUBTITLES',
+            format: message.format,
+          });
+          sendResponse({ ok: true, data: res });
           break;
         }
         case 'TOGGLE_FLOATING_PANEL': {

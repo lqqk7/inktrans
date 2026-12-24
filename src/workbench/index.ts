@@ -7,7 +7,7 @@ import type {
   StreamPortClientMessage,
   StreamPortServerMessage,
 } from '../shared/messages.js';
-import { getLocalModelSpec, LOCAL_TRANSLATION_MODELS } from '../shared/models.js';
+import { getEngineDisplayName, getLocalModelSpec, LOCAL_TRANSLATION_MODELS } from '../shared/models.js';
 import { normalizeDomain, resolveDomainPolicy, resolveEngineForScene } from '../shared/rules.js';
 import { DEFAULT_SETTINGS, getSettings, mergeSettings, STORAGE_KEYS } from '../shared/storage.js';
 import type {
@@ -69,6 +69,9 @@ function langName(code: string): string {
 /** 引擎展示名：Chrome 原生走文案表；本地模型若有英文短名（models.ts 补充中）则用之。 */
 function engineName(engine: EngineId): string {
   if (engine === 'chrome') return t('engine.chrome');
+  if (engine === 'local-openai') {
+    return getEngineDisplayName('local-openai', locale, settings.localOpenAi?.model);
+  }
   const spec = getLocalModelSpec(engine);
   if (locale === 'en') {
     return (spec as unknown as { shortLabelEn?: string }).shortLabelEn ?? spec.shortLabel;
@@ -141,17 +144,35 @@ function renderEngineSelector() {
       opts.push(`<option value="${m.id}">${escapeHtml(engineName(m.id) + tag)}</option>`);
     }
   }
+  if (settings.localOpenAi?.enabled || selectedWorkbenchEngine === 'local-openai') {
+    opts.push(
+      `<option value="local-openai">${escapeHtml(getEngineDisplayName('local-openai', locale, settings.localOpenAi?.model))}</option>`,
+    );
+  }
   sel.innerHTML = opts.join('');
   sel.value = selectedWorkbenchEngine;
 }
+
+let currentSubtitleCounts = { total: 0, translated: 0 };
 
 function renderQuickPanel() {
   ($('sel-source-lang') as HTMLSelectElement).value = settings.sourceLang;
   ($('sel-target-lang') as HTMLSelectElement).value = settings.targetLang;
   ($('sel-bilingual-style') as HTMLSelectElement).value = settings.bilingualStyle;
+  ($('chk-bilingual-blur') as HTMLInputElement).checked = Boolean(settings.bilingualBlurMode);
   ($('chk-subtitle-enabled') as HTMLInputElement).checked = settings.subtitleEnabled !== false;
   ($('chk-hover-translate') as HTMLInputElement).checked = settings.hoverTranslateEnabled !== false;
   ($('chk-selection') as HTMLInputElement).checked = settings.selectionPopupEnabled;
+
+  const hasSubs = currentSubtitleCounts.total > 0;
+  $('quick-sub-status').textContent = hasSubs
+    ? t('quick.subExportReady', {
+        total: currentSubtitleCounts.total,
+        done: currentSubtitleCounts.translated,
+      })
+    : t('quick.subExportNone');
+  ($('btn-export-sub-srt') as HTMLButtonElement).disabled = !hasSubs;
+  ($('btn-export-sub-md') as HTMLButtonElement).disabled = !hasSubs;
 
   const label = $('current-domain-label');
   const btnAlways = $('btn-domain-always') as HTMLButtonElement;
@@ -368,9 +389,14 @@ async function refreshPageToggleState() {
       supported: boolean;
       hostname?: string;
       siteRuleName?: string | null;
+      subtitle?: { cueCount?: number; translatedCount?: number };
     }>({ type: 'GET_PAGE_TRANSLATE_STATE' });
     currentPageHostname = state.supported && state.hostname ? normalizeDomain(state.hostname) : '';
     currentSiteRuleName = state.siteRuleName ?? null;
+    currentSubtitleCounts = {
+      total: state.subtitle?.cueCount ?? 0,
+      translated: state.subtitle?.translatedCount ?? 0,
+    };
     renderQuickPanel();
 
     if (!isEmbedded) {
@@ -501,6 +527,30 @@ function bindEvents() {
   $('btn-open-options-top').addEventListener('click', () => openOpts('models'));
   $('btn-open-options-models').addEventListener('click', () => openOpts('models'));
   $('btn-open-options-scenes').addEventListener('click', () => openOpts('scenes'));
+  $('btn-open-pdf-reader').addEventListener('click', () => {
+    void sendBg({ type: 'OPEN_PDF_READER' });
+  });
+
+  const exportSubtitles = async (format: 'srt' | 'md') => {
+    try {
+      const res = await sendBg<{ ok: boolean; content: string; filename: string }>({
+        type: 'EXPORT_PAGE_SUBTITLES',
+        format,
+      });
+      if (!res?.ok || !res.content) return;
+      const blob = new Blob([res.content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.filename || `subtitles.${format}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      // ignore export errors on unsupported tabs
+    }
+  };
+  $('btn-export-sub-srt').addEventListener('click', () => void exportSubtitles('srt'));
+  $('btn-export-sub-md').addEventListener('click', () => void exportSubtitles('md'));
 
   $('btn-toggle-page').addEventListener('click', async () => {
     try {
@@ -595,6 +645,12 @@ function bindEvents() {
     settings = await sendBg<InkTransSettings>({
       type: 'UPDATE_SETTINGS',
       patch: { bilingualStyle: (e.target as HTMLSelectElement).value as BilingualStyle },
+    });
+  });
+  $('chk-bilingual-blur').addEventListener('change', async (e) => {
+    settings = await sendBg<InkTransSettings>({
+      type: 'UPDATE_SETTINGS',
+      patch: { bilingualBlurMode: (e.target as HTMLInputElement).checked },
     });
   });
   $('chk-subtitle-enabled').addEventListener('change', async (e) => {

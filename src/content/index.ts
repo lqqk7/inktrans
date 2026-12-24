@@ -128,6 +128,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return false;
   }
 
+  if (msg.type === 'CONTENT_EXPORT_SUBTITLES' && (msg.format === 'srt' || msg.format === 'md')) {
+    sendResponse(subtitleTranslator.exportSubtitles(msg.format));
+    return false;
+  }
+
   if (msg.type === 'CONTENT_TOGGLE_FLOATING_PANEL') {
     const open = floatingPanel.toggle();
     sendResponse({ open });

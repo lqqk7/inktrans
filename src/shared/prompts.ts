@@ -1,5 +1,26 @@
 import { getLanguageDef, isChineseCode, normalizeLangCode } from './languages.js';
-import type { GlossaryEntry, LocalTranslationModelId } from './types.js';
+import type { GlossaryEntry, LocalTranslationModelId, TranslationStyle } from './types.js';
+
+const STYLE_NOTES: Record<TranslationStyle, { zh: string; en: string }> = {
+  general: { zh: '', en: '' },
+  tech: {
+    zh: '请保持技术文档风格：保留代码标识符、命令行与常见英文术语缩写，表述精准简洁。',
+    en: 'Use technical documentation style: keep code identifiers, CLI flags, and standard technical acronyms accurate and concise.',
+  },
+  academic: {
+    zh: '请保持学术论文风格：用词严谨规范，长难句逻辑清晰。',
+    en: 'Use formal academic paper style: precise terminology and clear logical flow.',
+  },
+  social: {
+    zh: '请保持自然口语与社交媒体语感：地道流畅，不生硬机翻。',
+    en: 'Use natural conversational / social media tone: idiomatic, concise, and fluent.',
+  },
+};
+
+function sanitizeContextHint(hint: string | undefined): string {
+  if (!hint) return '';
+  return hint.replace(/[\r\n]+/g, ' ').trim().slice(0, 140);
+}
 
 export type ChatMessage =
   | { role: 'system' | 'user' | 'assistant'; content: string }
@@ -60,15 +81,29 @@ export function buildHyMtMessages(params: {
   sourceLang: string;
   targetLang: string;
   glossary?: readonly GlossaryEntry[];
+  style?: TranslationStyle;
+  contextHint?: string;
 }): ChatMessage[] {
-  const { text, sourceLang, targetLang, glossary = [] } = params;
+  const { text, sourceLang, targetLang, glossary = [], style = 'general', contextHint } = params;
   const targetDef = getLanguageDef(targetLang);
   const useZhTemplate = isChineseCode(sourceLang) || isChineseCode(targetLang);
   const matchedTerms = matchGlossaryEntries(text, glossary);
+  const cleanCtx = sanitizeContextHint(contextHint);
+  const styleNote = STYLE_NOTES[style] ?? STYLE_NOTES.general;
+
+  const extraLines: string[] = [];
+  if (useZhTemplate) {
+    if (cleanCtx) extraLines.push(`语境主题：${cleanCtx}`);
+    if (styleNote.zh) extraLines.push(styleNote.zh);
+  } else {
+    if (cleanCtx) extraLines.push(`Context topic: ${cleanCtx}`);
+    if (styleNote.en) extraLines.push(styleNote.en);
+  }
+  const extraPrefix = extraLines.length > 0 ? `${extraLines.join('\n')}\n` : '';
 
   let content: string;
   if (useZhTemplate) {
-    const basePrompt = `将以下文本翻译为${targetDef.nameZh}，注意只需要输出翻译后的结果，不要额外解释：\n\n${text}`;
+    const basePrompt = `${extraPrefix}将以下文本翻译为${targetDef.nameZh}，注意只需要输出翻译后的结果，不要额外解释：\n\n${text}`;
     if (matchedTerms.length > 0) {
       const refs = matchedTerms
         .map((t) => `${t.source} 翻译成 ${t.target}`)
@@ -78,7 +113,7 @@ export function buildHyMtMessages(params: {
       content = basePrompt;
     }
   } else {
-    const basePrompt = `Translate the following segment into ${targetDef.nameEn}, without additional explanation.\n\n${text}`;
+    const basePrompt = `${extraPrefix}Translate the following segment into ${targetDef.nameEn}, without additional explanation.\n\n${text}`;
     if (matchedTerms.length > 0) {
       const refs = matchedTerms
         .map((t) => `${t.source} -> ${t.target}`)
@@ -101,25 +136,66 @@ export function buildQwen3Messages(params: {
   sourceLang: string;
   targetLang: string;
   glossary?: readonly GlossaryEntry[];
+  style?: TranslationStyle;
+  contextHint?: string;
 }): ChatMessage[] {
-  const { text, targetLang, glossary = [] } = params;
+  const { text, targetLang, glossary = [], style = 'general', contextHint } = params;
   const targetDef = getLanguageDef(targetLang);
   const matchedTerms = matchGlossaryEntries(text, glossary);
+  const cleanCtx = sanitizeContextHint(contextHint);
+  const styleNote = (STYLE_NOTES[style] ?? STYLE_NOTES.general).en;
 
-  const glossaryHint =
-    matchedTerms.length > 0
-      ? `\nTerminology:\n${matchedTerms.map((t) => `- ${t.source} => ${t.target}`).join('\n')}`
-      : '';
+  const hints: string[] = [];
+  if (cleanCtx) hints.push(`Document topic: ${cleanCtx}`);
+  if (styleNote) hints.push(styleNote);
+  if (matchedTerms.length > 0) {
+    hints.push(`Terminology:\n${matchedTerms.map((t) => `- ${t.source} => ${t.target}`).join('\n')}`);
+  }
+  const extraBlock = hints.length > 0 ? `\n${hints.join('\n')}` : '';
 
   return [
     {
       role: 'system',
-      content: `You are a precise translator. Translate the user text into ${targetDef.nameEn} (${targetDef.nameZh}). Output ONLY the translation without explanation.${glossaryHint}`,
+      content: `You are a precise translator. Translate the user text into ${targetDef.nameEn} (${targetDef.nameZh}). Output ONLY the translation without explanation.${extraBlock}`,
     },
     {
       role: 'user',
       content: `${text}\n/no_think`,
     },
+  ];
+}
+
+/**
+ * Builds clean chat messages for a local OpenAI-compatible server (Ollama / LM Studio / oMLX).
+ */
+export function buildOpenAiMessages(params: {
+  text: string;
+  sourceLang: string;
+  targetLang: string;
+  glossary?: readonly GlossaryEntry[];
+  style?: TranslationStyle;
+  contextHint?: string;
+}): Array<{ role: 'system' | 'user'; content: string }> {
+  const { text, targetLang, glossary = [], style = 'general', contextHint } = params;
+  const targetDef = getLanguageDef(targetLang);
+  const matchedTerms = matchGlossaryEntries(text, glossary);
+  const cleanCtx = sanitizeContextHint(contextHint);
+  const styleNote = (STYLE_NOTES[style] ?? STYLE_NOTES.general).en;
+
+  const parts: string[] = [
+    `You are a professional translator. Translate the user's text faithfully into ${targetDef.nameEn} (${targetDef.nameZh}). Output ONLY the translated text without quotes, notes, or explanations.`,
+  ];
+  if (styleNote) parts.push(styleNote);
+  if (cleanCtx) parts.push(`Context topic (for disambiguation only, do not translate): ${cleanCtx}`);
+  if (matchedTerms.length > 0) {
+    parts.push(
+      `Required terminology:\n${matchedTerms.map((t) => `- ${t.source} => ${t.target}`).join('\n')}`,
+    );
+  }
+
+  return [
+    { role: 'system', content: parts.join('\n') },
+    { role: 'user', content: text },
   ];
 }
 
@@ -155,6 +231,8 @@ export function buildLocalModelMessages(params: {
   sourceLang: string;
   targetLang: string;
   glossary?: readonly GlossaryEntry[];
+  style?: TranslationStyle;
+  contextHint?: string;
 }): ChatMessage[] {
   switch (params.modelId) {
     case 'qwen3-0.6b':

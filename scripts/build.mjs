@@ -46,6 +46,8 @@ function copyStaticAssets() {
     ['src/workbench/workbench.css', 'workbench.css'],
     ['src/options/options.html', 'options.html'],
     ['src/options/options.css', 'options.css'],
+    ['src/pdf/pdf.html', 'pdf.html'],
+    ['src/pdf/pdf.css', 'pdf.css'],
   ];
   for (const [fromRel, toRel] of staticFiles) {
     const src = path.join(ROOT, fromRel);
@@ -71,6 +73,15 @@ function copyStaticAssets() {
 
   fs.copyFileSync(ortMjsSrc, path.join(wasmDestDir, 'ort-wasm-simd-threaded.asyncify.mjs'));
   fs.copyFileSync(ortWasmSrc, path.join(wasmDestDir, 'ort-wasm-simd-threaded.asyncify.wasm'));
+
+  // Copy pdf.js worker locally for 100% offline MV3 PDF reader
+  const pdfWorkerSrc = path.join(ROOT, 'node_modules', 'pdfjs-dist', 'build', 'pdf.worker.min.mjs');
+  if (!fs.existsSync(pdfWorkerSrc)) {
+    throw new Error(`Missing pdf.js worker at ${pdfWorkerSrc}`);
+  }
+  const pdfDestDir = path.join(DIST, 'assets', 'pdf');
+  fs.mkdirSync(pdfDestDir, { recursive: true });
+  fs.copyFileSync(pdfWorkerSrc, path.join(pdfDestDir, 'pdf.worker.min.mjs'));
 }
 
 const browserOnlyPlugin = {
@@ -123,6 +134,12 @@ const builds = [
     ...commonOptions,
     entryPoints: [path.join(ROOT, 'src/options/index.ts')],
     outfile: path.join(DIST, 'options.js'),
+    format: 'esm',
+  },
+  {
+    ...commonOptions,
+    entryPoints: [path.join(ROOT, 'src/pdf/index.ts')],
+    outfile: path.join(DIST, 'pdf.js'),
     format: 'esm',
   },
   {

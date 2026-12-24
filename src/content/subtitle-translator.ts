@@ -4,6 +4,8 @@ import { isLocalModelId } from '../shared/models.js';
 import { resolveEngineForScene } from '../shared/rules.js';
 import {
   cleanCueText,
+  exportSubtitlesAsMarkdown,
+  exportSubtitlesAsSrt,
   findActiveCueIndex,
   getYouTubeVideoIdFromUrl,
   mergeSubtitleCues,
@@ -103,11 +105,58 @@ export class SubtitleTranslator {
   }
 
   public getState() {
+    let translatedCount = 0;
+    for (const cue of this.cues) {
+      if (this.translations.has(this.cacheKey(cue.text))) translatedCount += 1;
+    }
     return {
       enabled: this.isEnabled(),
       isYouTube: this.isYouTube,
       cueCount: this.cues.length,
+      translatedCount,
       hasActiveVideo: Boolean(this.activeVideo),
+    };
+  }
+
+  public exportSubtitles(format: 'srt' | 'md'): {
+    ok: boolean;
+    content: string;
+    filename: string;
+    cueCount: number;
+    translatedCount: number;
+  } {
+    if (!this.cues.length) {
+      return { ok: false, content: '', filename: '', cueCount: 0, translatedCount: 0 };
+    }
+    const byId = new Map<string, string>();
+    let translatedCount = 0;
+    for (const cue of this.cues) {
+      const hit = this.translations.get(this.cacheKey(cue.text));
+      if (hit) {
+        byId.set(cue.id, hit);
+        translatedCount += 1;
+      }
+    }
+    const rawTitle = (document.title || 'subtitles')
+      .replace(/ - YouTube$/i, '')
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .trim()
+      .slice(0, 60) || 'subtitles';
+    const mode = this.settings.subtitleDisplayMode || 'bilingual';
+    const content =
+      format === 'srt'
+        ? exportSubtitlesAsSrt(this.cues, byId, mode)
+        : exportSubtitlesAsMarkdown(this.cues, byId, {
+            title: document.title.replace(/ - YouTube$/i, ''),
+            url: location.href,
+            mode,
+          });
+    return {
+      ok: true,
+      content,
+      filename: `${rawTitle}.${format}`,
+      cueCount: this.cues.length,
+      translatedCount,
     };
   }
 

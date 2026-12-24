@@ -3,10 +3,13 @@ import type {
   GlossaryEntry,
   HistoryItem,
   InkTransSettings,
+  LocalOpenAiConfig,
   LocalTranslationModelId,
   ModelMirrorId,
   SceneEngineOption,
   TranslateScene,
+  TranslationStyle,
+  VocabItem,
 } from './types.js';
 
 export const HY_MT_MODEL_ID = 'onnx-community/HY-MT1.5-1.8B-ONNX';
@@ -35,7 +38,15 @@ export const STORAGE_KEYS = {
   SETTINGS: 'inktrans_settings',
   GLOSSARY: 'inktrans_glossary',
   HISTORY: 'inktrans_history',
+  VOCAB: 'inktrans_vocab',
 } as const;
+
+export const DEFAULT_LOCAL_OPENAI: LocalOpenAiConfig = {
+  enabled: false,
+  baseUrl: 'http://127.0.0.1:11434/v1',
+  model: '',
+  apiKey: '',
+};
 
 export const DEFAULT_SETTINGS: InkTransSettings = {
   engine: 'chrome',
@@ -55,6 +66,10 @@ export const DEFAULT_SETTINGS: InkTransSettings = {
   inputAutoPageLang: true,
   bilingualStyle: 'subtle',
   bilingualPosition: 'after',
+  bilingualBlurMode: false,
+  translationStyle: 'general',
+  usePageContext: true,
+  localOpenAi: { ...DEFAULT_LOCAL_OPENAI },
   translatePageTitle: true,
   siteAutoContinueEnabled: true,
   hoverTranslateEnabled: true,
@@ -82,6 +97,9 @@ export const DEFAULT_SETTINGS: InkTransSettings = {
 };
 
 export const MAX_HISTORY_ITEMS = 200;
+export const MAX_VOCAB_ITEMS = 2000;
+
+const VALID_STYLES = new Set<TranslationStyle>(['general', 'tech', 'academic', 'social']);
 
 function normalizeSceneOption(
   raw: string | undefined,
@@ -124,6 +142,28 @@ export function mergeSettings(
     if (val !== 'inherit' && isLocalModelId(val)) enabledSet.add(val);
   }
 
+  const mergedLocalOpenAi: LocalOpenAiConfig = {
+    enabled: Boolean(partial?.localOpenAi?.enabled),
+    baseUrl:
+      typeof partial?.localOpenAi?.baseUrl === 'string' && partial.localOpenAi.baseUrl.trim()
+        ? partial.localOpenAi.baseUrl.trim()
+        : DEFAULT_LOCAL_OPENAI.baseUrl,
+    model:
+      typeof partial?.localOpenAi?.model === 'string'
+        ? partial.localOpenAi.model.trim()
+        : DEFAULT_LOCAL_OPENAI.model,
+    apiKey:
+      typeof partial?.localOpenAi?.apiKey === 'string'
+        ? partial.localOpenAi.apiKey.trim()
+        : '',
+  };
+
+  const mergedStyle: TranslationStyle = VALID_STYLES.has(
+    partial?.translationStyle as TranslationStyle,
+  )
+    ? (partial!.translationStyle as TranslationStyle)
+    : DEFAULT_SETTINGS.translationStyle;
+
   return {
     ...DEFAULT_SETTINGS,
     ...partial,
@@ -132,6 +172,10 @@ export function mergeSettings(
     enabledLocalModels: Array.from(enabledSet),
     maxResidentModels: Math.min(3, Math.max(1, Number(partial?.maxResidentModels ?? DEFAULT_SETTINGS.maxResidentModels))),
     sceneEngines: normalizedScenes,
+    bilingualBlurMode: Boolean(partial?.bilingualBlurMode ?? DEFAULT_SETTINGS.bilingualBlurMode),
+    translationStyle: mergedStyle,
+    usePageContext: partial?.usePageContext !== false,
+    localOpenAi: mergedLocalOpenAi,
   };
 }
 
@@ -162,6 +206,10 @@ export function updateSettings(
       sceneEngines: {
         ...current.sceneEngines,
         ...(patch.sceneEngines ?? {}),
+      },
+      localOpenAi: {
+        ...current.localOpenAi,
+        ...(patch.localOpenAi ?? {}),
       },
     });
     await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: next });
@@ -237,4 +285,40 @@ export function appendHistory(item: HistoryItem): Promise<HistoryItem[]> {
 
 export function clearHistory(): Promise<void> {
   return serializeWrite(() => chrome.storage.local.set({ [STORAGE_KEYS.HISTORY]: [] }));
+}
+
+export async function getVocab(): Promise<VocabItem[]> {
+  const data = await chrome.storage.local.get(STORAGE_KEYS.VOCAB);
+  const raw = data[STORAGE_KEYS.VOCAB];
+  return Array.isArray(raw) ? (raw as VocabItem[]) : [];
+}
+
+export function saveVocab(items: VocabItem[]): Promise<VocabItem[]> {
+  return serializeWrite(async () => {
+    const trimmed = items.slice(0, MAX_VOCAB_ITEMS);
+    await chrome.storage.local.set({ [STORAGE_KEYS.VOCAB]: trimmed });
+    return trimmed;
+  });
+}
+
+export function upsertVocabEntry(list: VocabItem[], item: VocabItem): VocabItem[] {
+  const key = item.word.trim().toLowerCase();
+  const next = list.filter(
+    (v) => v.id !== item.id && !(v.word.trim().toLowerCase() === key && v.targetLang === item.targetLang),
+  );
+  return [item, ...next].slice(0, MAX_VOCAB_ITEMS);
+}
+
+export function updateVocab(
+  mutate: (current: VocabItem[]) => VocabItem[],
+): Promise<VocabItem[]> {
+  return serializeWrite(async () => {
+    const next = mutate(await getVocab()).slice(0, MAX_VOCAB_ITEMS);
+    await chrome.storage.local.set({ [STORAGE_KEYS.VOCAB]: next });
+    return next;
+  });
+}
+
+export function clearVocab(): Promise<void> {
+  return serializeWrite(() => chrome.storage.local.set({ [STORAGE_KEYS.VOCAB]: [] }));
 }

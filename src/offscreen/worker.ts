@@ -46,6 +46,8 @@ type WorkerCommand =
       mirror: ModelMirrorId;
       modelDtype: ModelDtype;
       maxResidentModels: number;
+      style?: import('../shared/types.js').TranslationStyle;
+      contextHint?: string;
     }
   | { type: 'ABORT'; requestId: string }
   | { type: 'UNLOAD'; id: string; localModelId?: LocalTranslationModelId }
@@ -673,6 +675,8 @@ async function runTranslate(cmd: Extract<WorkerCommand, { type: 'TRANSLATE' }>) 
     sourceLang: cmd.sourceLang,
     targetLang: cmd.targetLang,
     glossary: spec.supportsGlossary ? cmd.glossary : [],
+    style: cmd.style,
+    contextHint: cmd.contextHint,
   });
 
   // 同步登记，保证卸载时能看到这次推理并先中断、等待

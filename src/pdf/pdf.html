@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>墨译 InkTrans · 纯本地双语 PDF 阅读器</title>
+  <link rel="stylesheet" href="./pdf.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="top-left">
+      <img src="./assets/icons/icon32.png" alt="InkTrans" class="top-logo" />
+      <span class="top-title" data-i18n="brand.title">墨译 PDF 双语阅读器</span>
+      <span id="pdf-filename" class="top-filename"></span>
+    </div>
+
+    <div class="top-controls">
+      <input id="file-input" type="file" accept="application/pdf,.pdf" hidden />
+      <button id="btn-open-file" class="btn-outline" data-i18n="btn.openFile">打开本地 PDF</button>
+
+      <div class="pager">
+        <button id="btn-prev" class="btn-outline btn-sm" disabled data-i18n="btn.prev">上一页</button>
+        <span id="page-indicator" class="page-ind mono">- / -</span>
+        <button id="btn-next" class="btn-outline btn-sm" disabled data-i18n="btn.next">下一页</button>
+      </div>
+
+      <select id="sel-zoom" class="sel-compact" aria-label="Zoom">
+        <option value="0.85">85%</option>
+        <option value="1" selected>100%</option>
+        <option value="1.25">125%</option>
+        <option value="1.5">150%</option>
+      </select>
+
+      <select id="sel-engine" class="sel-engine" aria-label="Engine"></select>
+      <select id="sel-target-lang" class="sel-lang" aria-label="Target language"></select>
+
+      <select id="sel-view-mode" class="sel-compact" aria-label="View mode">
+        <option value="bilingual" data-i18n="mode.bilingual">双语对照</option>
+        <option value="target-only" data-i18n="mode.targetOnly">仅看译文</option>
+        <option value="blur" data-i18n="mode.blur">译文模糊遮罩</option>
+      </select>
+
+      <button id="btn-translate-page" class="btn-ink" disabled data-i18n="btn.translatePage">翻译本页</button>
+      <button id="btn-translate-all" class="btn-outline" disabled data-i18n="btn.translateAll">翻译全文</button>
+      <button id="btn-stop" class="btn-danger hidden" data-i18n="btn.stop">停止</button>
+      <button id="btn-export-md" class="btn-outline" disabled data-i18n="btn.exportMd">导出 Markdown</button>
+      <button id="btn-open-settings" class="btn-outline" data-i18n="btn.settings">设置</button>
+    </div>
+  </header>
+
+  <div class="statusbar">
+    <span id="status-text" data-i18n="status.ready">就绪</span>
+  </div>
+
+  <!-- Empty Dropzone -->
+  <main id="dropzone-wrap" class="dropzone-wrap">
+    <div id="dropzone" class="dropzone">
+      <img src="./assets/icons/icon128.png" alt="InkTrans" class="drop-icon" />
+      <h1 data-i18n="drop.title">拖入本地 PDF 文件，或点击下方按钮打开</h1>
+      <p class="drop-desc" data-i18n="drop.desc">100% 在本机浏览器内解析与翻译 · 不限页数 · 机密合同与论文绝不上传云端</p>
+      <button id="btn-drop-choose" class="btn-ink btn-lg" data-i18n="drop.choose">选择 PDF 文件</button>
+      <p class="drop-hint" data-i18n="drop.hint">支持 Chrome 原生端侧翻译、已启用的 WebGPU 本地模型或本机 Ollama / oMLX 服务</p>
+    </div>
+  </main>
+
+  <!-- Split Reader Workspace -->
+  <main id="workspace" class="workspace hidden">
+    <section class="pane pane-left">
+      <div class="pane-head" data-i18n="pane.original">原始页面</div>
+      <div class="canvas-scroll">
+        <div id="canvas-stage" class="canvas-stage">
+          <canvas id="pdf-canvas"></canvas>
+          <div id="page-marker" class="page-marker hidden"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="pane pane-right">
+      <div class="pane-head" data-i18n="pane.bilingual">双语对照段落</div>
+      <div id="para-list" class="para-list"></div>
+    </section>
+  </main>
+
+  <script type="module" src="./pdf.js"></script>
+</body>
+</html>

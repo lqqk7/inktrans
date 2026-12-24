@@ -1,8 +1,29 @@
 export type LocalTranslationModelId = 'qwen3-0.6b' | 'hy-mt-1.8b' | 'translategemma-4b';
 
-export type EngineId = 'chrome' | LocalTranslationModelId;
+export type EngineId = 'chrome' | LocalTranslationModelId | 'local-openai';
 
 export type SceneEngineOption = 'inherit' | EngineId;
+
+export type TranslationStyle = 'general' | 'tech' | 'academic' | 'social';
+
+export interface LocalOpenAiConfig {
+  enabled: boolean;
+  baseUrl: string; // Strictly loopback only: http://127.0.0.1, http://localhost, http://[::1]
+  model: string;
+  apiKey?: string;
+}
+
+export interface VocabItem {
+  id: string;
+  word: string;
+  translation: string;
+  context: string;
+  sourceLang: string;
+  targetLang: string;
+  pageTitle: string;
+  pageUrl: string;
+  createdAt: number;
+}
 
 export type TtsEngineId = 'kokoro' | 'system';
 
@@ -54,6 +75,10 @@ export interface InkTransSettings {
   inputAutoPageLang: boolean;
   bilingualStyle: BilingualStyle;
   bilingualPosition: BilingualPosition;
+  bilingualBlurMode: boolean;
+  translationStyle: TranslationStyle;
+  usePageContext: boolean;
+  localOpenAi: LocalOpenAiConfig;
   translatePageTitle: boolean;
   siteAutoContinueEnabled: boolean;
   hoverTranslateEnabled: boolean;
@@ -90,6 +115,8 @@ export interface TranslateRequest {
   stream?: boolean;
   saveHistory?: boolean;
   useGlossary?: boolean;
+  contextHint?: string;
+  style?: TranslationStyle;
 }
 
 export interface TranslateResult {

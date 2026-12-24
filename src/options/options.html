@@ -14,7 +14,7 @@
         <img src="./assets/icons/icon48.png" alt="InkTrans" class="brand-logo" />
         <div>
           <div class="brand-title">墨译 <span class="brand-en">INKTRANS</span></div>
-          <div class="brand-ver">v0.4.3 · <span data-i18n="brand.tagline">纯本地开源</span></div>
+          <div class="brand-ver">v0.5.0 · <span data-i18n="brand.tagline">纯本地开源</span></div>
         </div>
       </div>
 
@@ -48,6 +48,11 @@
           <span data-i18n="nav.about">关于与赞赏</span>
         </button>
       </nav>
+
+      <button id="btn-sidebar-open-pdf" class="sidebar-pdf-btn" type="button">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 2.5h7l3.5 3.5V17.5H5z"/><path d="M12 2.5V6h3.5"/><path d="M7.5 11h5M7.5 14h3.5"/></svg>
+        <span data-i18n="sidebar.openPdf">打开 PDF 双语阅读器</span>
+      </button>
 
       <div class="sidebar-footer">
         <div class="ui-lang-field">
@@ -159,6 +164,55 @@
 
           <h2 class="group-title" data-i18n="models.localGroup">本地 WebGPU 开源翻译大模型（可同时启用多个 · 按需下载缓存）</h2>
           <div id="local-models-container" class="stack-lg"></div>
+
+          <h2 class="group-title" data-i18n="models.loopbackGroup">本机兼容模型服务（Ollama / LM Studio / oMLX · 仅限本机回环地址）</h2>
+          <div class="card model-card" id="card-local-openai">
+            <div class="model-head">
+              <div class="model-title-group">
+                <div class="model-name-row">
+                  <span class="model-name" data-i18n="localApi.title">本机模型服务（OpenAI 兼容接口）</span>
+                  <span class="tag tag-neutral" data-i18n="localApi.tag">仅限本机 · 零云端</span>
+                </div>
+                <div class="model-repo">Ollama · LM Studio · oMLX · http://127.0.0.1 / localhost</div>
+              </div>
+              <div class="model-head-right">
+                <label class="inline-switch">
+                  <input id="opt-local-openai-enabled" type="checkbox" />
+                  <span data-i18n="localApi.enable">启用本机模型服务（作为可选翻译引擎）</span>
+                </label>
+              </div>
+            </div>
+            <p class="model-desc" data-i18n="localApi.desc">直接连接你本机已在运行的 Ollama、LM Studio 或 oMLX，复用更大参数本地模型。为守住零云端上传底线，仅允许 http://127.0.0.1 / localhost / [::1] 回环地址，并通过 Chrome 按需权限授权。</p>
+
+            <div class="action-group">
+              <button id="btn-preset-ollama" class="btn-outline" type="button" data-i18n="localApi.presetOllama">填入 Ollama (:11434)</button>
+              <button id="btn-preset-lmstudio" class="btn-outline" type="button" data-i18n="localApi.presetLmStudio">填入 LM Studio (:1234)</button>
+              <button id="btn-preset-omlx" class="btn-outline" type="button" data-i18n="localApi.presetOmlx">填入 oMLX (:8000)</button>
+            </div>
+
+            <div class="toolbar-grid">
+              <div class="form-col">
+                <label for="opt-local-openai-url" data-i18n="localApi.baseUrl">服务基础地址（仅回环）</label>
+                <input id="opt-local-openai-url" type="text" placeholder="http://127.0.0.1:11434/v1" />
+              </div>
+              <div class="form-col">
+                <label for="opt-local-openai-model" data-i18n="localApi.model">模型名称</label>
+                <input id="opt-local-openai-model" type="text" list="local-openai-models-datalist" data-i18n-placeholder="localApi.modelPlaceholder" placeholder="例如 qwen3:8b 或点右侧探测列表" />
+                <datalist id="local-openai-models-datalist"></datalist>
+              </div>
+              <div class="form-col">
+                <label for="opt-local-openai-key" data-i18n="localApi.apiKey">本地访问令牌（选填，留空不发）</label>
+                <input id="opt-local-openai-key" type="password" autocomplete="off" placeholder="" />
+              </div>
+            </div>
+
+            <div class="model-foot">
+              <span id="local-openai-status" class="muted small"></span>
+              <div class="action-group">
+                <button id="btn-local-openai-detect" class="btn-ink" type="button" data-i18n="localApi.detect">授权并探测模型</button>
+              </div>
+            </div>
+          </div>
 
           <h2 class="group-title" data-i18n="models.ttsGroup">本地神经语音合成（划词朗读 TTS）</h2>
           <div class="card model-card" id="card-kokoro">
@@ -350,9 +404,26 @@
                   <option data-i18n="webpage.position.before" value="before">译文在原文上方</option>
                 </select>
               </div>
+              <div class="form-col">
+                <label for="opt-translation-style" data-i18n="webpage.styleHint">本地模型翻译风格</label>
+                <select id="opt-translation-style">
+                  <option data-i18n="webpage.styleHint.general" value="general">通用自然（默认）</option>
+                  <option data-i18n="webpage.styleHint.tech" value="tech">技术文档（保留代码与术语缩写）</option>
+                  <option data-i18n="webpage.styleHint.academic" value="academic">学术论文（严谨规范）</option>
+                  <option data-i18n="webpage.styleHint.social" value="social">社媒口语（自然地道不生硬）</option>
+                </select>
+              </div>
             </div>
 
             <div class="toggle-list">
+              <label class="toggle-row">
+                <span><strong data-i18n="webpage.blur.title">译文模糊遮罩（学外语模式）</strong><small data-i18n="webpage.blur.desc">双语对照时译文默认轻度模糊，鼠标悬停或点击后清晰显示，强迫先读原文</small></span>
+                <input id="opt-bilingual-blur" type="checkbox" />
+              </label>
+              <label class="toggle-row">
+                <span><strong data-i18n="webpage.context.title">附带网页 / 文档标题作为轻量语境</strong><small data-i18n="webpage.context.desc">调用本地大模型或本机服务时自动附带页面标题，提升专业词汇消歧准确度</small></span>
+                <input id="opt-use-page-context" type="checkbox" />
+              </label>
               <label class="toggle-row">
                 <span><strong data-i18n="webpage.titleSync.title">同步翻译网页标签页标题</strong><small data-i18n="webpage.titleSync.desc">开启整页翻译时同步更新 &lt;title&gt;，还原时无损恢复</small></span>
                 <input id="opt-translate-title" type="checkbox" />
@@ -491,20 +562,59 @@
         <section class="section" data-panel="data">
           <header class="section-header">
             <div>
-              <h1 data-i18n="data.title">术语表与本地历史</h1>
+              <h1 data-i18n="data.title">数据、生词本与备份</h1>
               <p data-i18n="data.intro">术语表在混元 1.8B 与 Qwen3 0.6B 翻译时自动按命中词条注入；全部记录仅保存在浏览器本地。</p>
             </div>
           </header>
 
           <div class="card">
-            <div class="card-title" data-i18n="glossary.title">自定义术语表</div>
+            <div class="card-head-row" style="margin-bottom: 10px;">
+              <div class="card-title" style="margin-bottom: 0;" data-i18n="glossary.title">自定义术语表</div>
+              <div class="action-group">
+                <button id="btn-gloss-batch-toggle" class="btn-outline" type="button" data-i18n="glossary.batchToggle">批量导入</button>
+                <button id="btn-gloss-export-csv" class="btn-outline" type="button" data-i18n="glossary.exportCsv">导出 CSV</button>
+              </div>
+            </div>
             <div class="glossary-add-row">
               <input id="opt-gloss-src" type="text" data-i18n-placeholder="glossary.srcPlaceholder" placeholder="原文术语（如 race condition）" />
               <input id="opt-gloss-tgt" type="text" data-i18n-placeholder="glossary.tgtPlaceholder" placeholder="指定译文（如 竞态条件）" />
               <button id="btn-opt-gloss-add" class="btn-ink" data-i18n="glossary.add">添加词条</button>
             </div>
+            <div id="gloss-batch-box" class="batch-box hidden">
+              <textarea id="txt-gloss-batch" rows="4" data-i18n-placeholder="glossary.batchPlaceholder" placeholder="每行一条，支持 原文=译文、原文 -> 译文、CSV 或制表符分隔"></textarea>
+              <div class="action-group" style="margin-top: 8px;">
+                <button id="btn-gloss-batch-apply" class="btn-ink" type="button" data-i18n="glossary.batchApply">解析并合并导入</button>
+              </div>
+            </div>
             <div id="opt-glossary-msg" class="glossary-msg small hidden"></div>
             <div id="opt-glossary-list" class="data-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head-row" style="margin-bottom: 10px;">
+              <div>
+                <div class="card-title" data-i18n="vocab.title">本地生词本（支持 Anki 导出）</div>
+                <div id="opt-vocab-count" class="muted small" data-i18n="vocab.countEmpty">共 0 个生词</div>
+              </div>
+              <div class="action-group">
+                <button id="btn-vocab-export-anki" class="btn-ink" type="button" data-i18n="vocab.exportAnki">导出 Anki (.tsv)</button>
+                <button id="btn-vocab-clear" class="btn-ghost-danger" type="button" data-i18n="vocab.clear">清空生词本</button>
+              </div>
+            </div>
+            <input id="opt-vocab-search" type="text" data-i18n-placeholder="vocab.searchPlaceholder" placeholder="搜索单词、译文或例句..." style="margin-bottom: 10px;" />
+            <div id="opt-vocab-list" class="data-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title" data-i18n="backup.title">配置与数据备份 / 恢复</div>
+            <p class="muted small" style="margin: 4px 0 12px;" data-i18n="backup.desc">导出单个 JSON 文件，包含所有设置、分场景模型配置、域名规则、术语表、生词本与历史记录；适合换电脑或从手动解压版迁移到商店版。</p>
+            <input id="backup-file-input" type="file" accept="application/json,.json" hidden />
+            <div class="action-group">
+              <button id="btn-backup-export" class="btn-ink" type="button" data-i18n="backup.export">导出 JSON 备份</button>
+              <button id="btn-backup-import-merge" class="btn-outline" type="button" data-i18n="backup.importMerge">导入并合并词表</button>
+              <button id="btn-backup-import-replace" class="btn-outline" type="button" data-i18n="backup.importReplace">导入并覆盖恢复</button>
+            </div>
+            <div id="backup-msg" class="glossary-msg small hidden"></div>
           </div>
 
           <div class="card">

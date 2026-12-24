@@ -50,6 +50,9 @@ export class SelectionPopup {
   private port: chrome.runtime.Port | null = null;
 
   private selectedText = '';
+  private selectedContext = '';
+  private lastTranslatedText = '';
+  private lastDetectedSourceLang = 'auto';
   private activeRequestId: string | null = null;
   private currentEngine: EngineId;
   private currentTargetLang: string;
@@ -111,6 +114,7 @@ export class SelectionPopup {
     setText(this.moreMenu, '.item-hymt', t('menu.localModel'));
     setText(this.moreMenu, '.item-page', t('menu.togglePage'));
     setText(this.moreMenu, '.item-panel', t('menu.openPanel'));
+    setText(this.moreMenu, '.item-open-pdf', t('menu.openPdf'));
     setText(this.moreMenu, '.item-options', t('menu.openOptions'));
     setText(this.moreMenu, '.item-disable-site', t('menu.hideOnSite'));
 
@@ -119,6 +123,7 @@ export class SelectionPopup {
     brand?.querySelector('img')?.setAttribute('alt', t('brand.name'));
     setTitle(this.card, '.close-btn', t('card.close'));
     setText(this.card, '.btn-open-settings', t('card.openSettings'));
+    setText(this.card, '.btn-save-vocab', t('card.saveVocab'));
     setText(this.card, '.btn-retry', t('card.retry'));
     setText(this.card, '.btn-copy', t('card.copy'));
     this.card.querySelectorAll<HTMLOptionElement>('.sel-engine option').forEach((opt) => {
@@ -553,6 +558,7 @@ export class SelectionPopup {
       <div class="menu-sep"></div>
       <button class="menu-item item-page" type="button">${t('menu.togglePage')}</button>
       <button class="menu-item item-panel" type="button">${t('menu.openPanel')}</button>
+      <button class="menu-item item-open-pdf" type="button">${t('menu.openPdf')}</button>
       <button class="menu-item item-options" type="button">${t('menu.openOptions')}</button>
       <div class="menu-sep"></div>
       <button class="menu-item danger item-disable-site" type="button">${t('menu.hideOnSite')}</button>
@@ -610,6 +616,10 @@ export class SelectionPopup {
       this.hideAll();
       this.callbacks.onOpenFloatingPanel();
     });
+    this.moreMenu.querySelector('.item-open-pdf')!.addEventListener('click', () => {
+      this.hideAll();
+      this.sendRuntimeMessage({ type: 'OPEN_PDF_READER' }).catch(() => {});
+    });
     this.moreMenu.querySelector('.item-options')!.addEventListener('click', () => {
       this.hideAll();
       this.sendRuntimeMessage({ type: 'OPEN_OPTIONS_PAGE', section: 'models' }).catch(() => {});
@@ -654,6 +664,7 @@ export class SelectionPopup {
         <span class="meta">${t('card.ready')}</span>
         <div class="foot-actions">
           <button class="mini-btn btn-open-settings" style="display:none">${t('card.openSettings')}</button>
+          <button class="mini-btn btn-save-vocab">${t('card.saveVocab')}</button>
           <button class="mini-btn btn-card-speak">${t('card.speak')}</button>
           <button class="mini-btn btn-retry">${t('card.retry')}</button>
           <button class="mini-btn btn-copy">${t('card.copy')}</button>
@@ -663,6 +674,32 @@ export class SelectionPopup {
 
     this.card.querySelector('.close-btn')!.addEventListener('click', () => this.hideAll());
     this.card.querySelector('.btn-retry')!.addEventListener('click', () => this.runStreamTranslate());
+    this.card.querySelector('.btn-save-vocab')!.addEventListener('click', async () => {
+      const btn = this.card?.querySelector<HTMLButtonElement>('.btn-save-vocab');
+      const translated = this.lastTranslatedText.trim();
+      const word = this.selectedText.trim();
+      if (!btn || !word || !translated) return;
+      try {
+        const resp = (await this.sendRuntimeMessage<{ ok: boolean }>({
+          type: 'VOCAB_ADD',
+          item: {
+            word,
+            translation: translated,
+            context: this.selectedContext,
+            sourceLang: this.lastDetectedSourceLang || 'auto',
+            targetLang: this.currentTargetLang,
+            pageTitle: document.title || '',
+            pageUrl: location.href,
+          },
+        })) as { ok: boolean } | undefined;
+        btn.textContent = resp?.ok ? t('card.savedVocab') : t('card.saveFailed');
+      } catch {
+        btn.textContent = t('card.saveFailed');
+      }
+      setTimeout(() => {
+        if (btn) btn.textContent = t('card.saveVocab');
+      }, 1400);
+    });
     this.card.querySelector('.btn-open-settings')!.addEventListener('click', () => {
       this.hideAll();
       this.sendRuntimeMessage({ type: 'OPEN_OPTIONS_PAGE', section: 'models' }).catch(() => {});
@@ -888,6 +925,7 @@ export class SelectionPopup {
         if (rect.width === 0 && rect.height === 0) return;
 
         this.selectedText = text;
+        this.selectedContext = this.extractSelectionContext(range, text);
         this.anchorRect = {
           left: rect.left + window.scrollX,
           top: rect.top + window.scrollY,
@@ -979,6 +1017,9 @@ export class SelectionPopup {
         engineOpts.push(`<option value="${m.id}">${engineName(m.id)}</option>`);
       }
     }
+    if (this.settings.localOpenAi?.enabled || this.currentEngine === 'local-openai') {
+      engineOpts.push(`<option value="local-openai">${engineName('local-openai')}</option>`);
+    }
     engineSel.innerHTML = engineOpts.join('');
     engineSel.value = this.currentEngine;
     langSel.value = this.currentTargetLang;
@@ -1015,6 +1056,8 @@ export class SelectionPopup {
         this.setBodyResult(msg.accumulated);
         this.setMeta(() => t('card.generating'));
       } else if (msg.type === 'STREAM_DONE') {
+        this.lastTranslatedText = msg.result.translatedText;
+        this.lastDetectedSourceLang = msg.result.detectedSourceLang;
         this.setBodyResult(msg.result.translatedText);
         const { detectedSourceLang, targetLang, durationMs, tokensPerSec } = msg.result;
         const speed = tokensPerSec ? ` · ${tokensPerSec} tok/s` : '';
@@ -1049,11 +1092,14 @@ export class SelectionPopup {
     if (!this.card || !this.selectedText) return;
 
     // 先清空旧结果，避免出现“新原文 + 旧译文”
+    this.lastTranslatedText = '';
     this.setOpenSettingsVisible(false);
     this.setBodyStatus(() => t('card.translating'), false);
     const engine = this.currentEngine;
     this.setMeta(() =>
-      isLocalModelId(engine) ? t('card.inferring', { engine: engineName(engine) }) : t('card.chromeOnDevice'),
+      isLocalModelId(engine) || engine === 'local-openai'
+        ? t('card.inferring', { engine: engineName(engine) })
+        : t('card.chromeOnDevice'),
     );
 
     const prevRequestId = this.activeRequestId;
@@ -1076,6 +1122,7 @@ export class SelectionPopup {
       stream: true,
       saveHistory: true,
       useGlossary: true,
+      contextHint: document.title || undefined,
     } as const;
 
     // 端口可能已失效（后台重启），失败时重建一次
@@ -1098,6 +1145,27 @@ export class SelectionPopup {
     }
     const key = this.isContextValid() ? 'card.cannotConnect' : 'common.extensionUpdatedRetry';
     this.showCardError(() => t(key));
+  }
+
+  private extractSelectionContext(range: Range, selected: string): string {
+    try {
+      let node: Node | null = range.startContainer;
+      if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+      const block =
+        node instanceof HTMLElement
+          ? node.closest('p, li, blockquote, dd, td, article, section, div')
+          : null;
+      const raw = (block?.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!raw || raw.length <= selected.length) return '';
+      if (raw.length <= 280) return raw;
+      const idx = raw.toLowerCase().indexOf(selected.toLowerCase());
+      if (idx === -1) return raw.slice(0, 260);
+      const start = Math.max(0, idx - 90);
+      const end = Math.min(raw.length, idx + selected.length + 110);
+      return `${start > 0 ? '…' : ''}${raw.slice(start, end).trim()}${end < raw.length ? '…' : ''}`;
+    } catch {
+      return '';
+    }
   }
 
   private hideAll() {

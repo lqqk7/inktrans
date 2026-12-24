@@ -11,6 +11,8 @@ const BACKEND_FILES = [
   'src/offscreen/worker.ts',
   'src/offscreen/kokoro-worker.ts',
   'src/engines/chrome-translator.ts',
+  'src/engines/local-openai.ts',
+  'src/shared/backup.ts',
 ];
 const HAN = /[一-鿿]/;
 

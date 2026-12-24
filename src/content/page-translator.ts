@@ -113,9 +113,13 @@ export class PageTranslator {
   public updateSettings(next: InkTransSettings) {
     const styleChanged = next.bilingualStyle !== this.settings.bilingualStyle;
     const posChanged = next.bilingualPosition !== this.settings.bilingualPosition;
+    const blurChanged = Boolean(next.bilingualBlurMode) !== Boolean(this.settings.bilingualBlurMode);
     this.settings = next;
     if (styleChanged) {
       this.applyStyleClass(next.bilingualStyle);
+    }
+    if (blurChanged) {
+      this.applyBlurMode(Boolean(next.bilingualBlurMode));
     }
     if (posChanged) {
       this.repositionExistingWraps();
@@ -162,6 +166,7 @@ export class PageTranslator {
     this.pendingQueue = [];
     this.ensureStyles();
     this.applyStyleClass(this.settings.bilingualStyle);
+    this.applyBlurMode(Boolean(this.settings.bilingualBlurMode));
 
     if (this.settings.translatePageTitle) {
       void this.translateDocumentTitle(this.generation);
@@ -401,6 +406,8 @@ export class PageTranslator {
 
     this.ensureStyles();
     this.applyStyleClass(this.settings.bilingualStyle);
+    this.applyBlurMode(Boolean(this.settings.bilingualBlurMode));
+    this.applyBlurMode(Boolean(this.settings.bilingualBlurMode));
     block.setAttribute(ATTR_MARKED, '1');
     block.setAttribute(ATTR_HOVER_ONLY, '1');
     void this.translateElement(block, this.generation, true);
@@ -516,12 +523,29 @@ export class PageTranslator {
         opacity: 1;
         font-size: 1.05em;
       }
+      html[data-inktrans-blur="1"] ${WRAP_TAG}[data-status="done"] {
+        filter: blur(5px);
+        transition: filter 0.16s ease;
+        cursor: pointer;
+      }
+      html[data-inktrans-blur="1"] ${WRAP_TAG}[data-status="done"]:hover,
+      html[data-inktrans-blur="1"] ${WRAP_TAG}[data-status="done"].inktrans-revealed {
+        filter: none;
+      }
     `;
     document.head.appendChild(style);
   }
 
   private applyStyleClass(style: BilingualStyle) {
     document.documentElement.setAttribute('data-inktrans-style', style);
+  }
+
+  private applyBlurMode(enabled: boolean) {
+    if (enabled) {
+      document.documentElement.setAttribute('data-inktrans-blur', '1');
+    } else {
+      document.documentElement.removeAttribute('data-inktrans-blur');
+    }
   }
 
   private insertWrapAtPosition(el: HTMLElement, wrap: HTMLElement) {
@@ -669,6 +693,7 @@ export class PageTranslator {
           stream: false,
           saveHistory: false,
           useGlossary: true,
+          contextHint: this.originalTitle || document.title || undefined,
         },
       })) as { ok: true; data: TranslateResult } | { ok: false; error: string };
 
@@ -687,6 +712,11 @@ export class PageTranslator {
 
       wrap.setAttribute('data-status', 'done');
       wrap.textContent = translated;
+      wrap.onclick = () => {
+        if (this.settings.bilingualBlurMode) {
+          wrap!.classList.toggle('inktrans-revealed');
+        }
+      };
       el.classList.add('inktrans-origin-dim');
       el.setAttribute(ATTR_STATE, 'done');
       this.translatedCount += 1;

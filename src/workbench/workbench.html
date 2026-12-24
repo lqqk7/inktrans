@@ -103,6 +103,10 @@
             </select>
           </div>
           <label class="toggle-row">
+            <span><strong data-i18n="quick.blur">译文模糊遮罩</strong><small data-i18n="quick.blurDesc">悬停或点击才清晰显示译文</small></span>
+            <input id="chk-bilingual-blur" type="checkbox" />
+          </label>
+          <label class="toggle-row">
             <span><strong data-i18n="quick.subtitle">视频双语字幕</strong><small data-i18n="quick.subtitleDesc">YouTube &amp; 通用 HTML5 视频</small></span>
             <input id="chk-subtitle-enabled" type="checkbox" />
           </label>
@@ -117,10 +121,20 @@
         </div>
 
         <div class="card">
+          <div class="card-title" data-i18n="quick.subExportTitle">本页视频字幕导出</div>
+          <div class="muted small" id="quick-sub-status" style="margin-top: 4px;" data-i18n="quick.subExportNone">当前页未检测到已加载的视频字幕轨</div>
+          <div class="btn-row" style="margin-top: 8px;">
+            <button id="btn-export-sub-srt" class="btn-outline-sm" disabled data-i18n="quick.exportSrt">导出 .srt</button>
+            <button id="btn-export-sub-md" class="btn-outline-sm" disabled data-i18n="quick.exportMd">导出 Markdown</button>
+          </div>
+        </div>
+
+        <div class="card">
           <div class="card-title" data-i18n="quick.more">更多配置与多模型管理</div>
           <div class="muted small" style="margin: 4px 0 10px;" data-i18n="quick.moreDesc">在宽屏设置中心管理 Qwen3 / 混元 / TranslateGemma 多模型并行启用、Kokoro 神经语音与分场景编排。</div>
           <div class="btn-row">
-            <button id="btn-open-options-models" class="btn-ink" data-i18n="quick.openModels">模型与语音库</button>
+            <button id="btn-open-pdf-reader" class="btn-ink" data-i18n="quick.openPdf">PDF 双语阅读器</button>
+            <button id="btn-open-options-models" class="btn-outline" data-i18n="quick.openModels">模型与语音库</button>
             <button id="btn-open-options-scenes" class="btn-outline" data-i18n="quick.openScenes">场景引擎编排</button>
           </div>
         </div>

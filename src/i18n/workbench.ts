@@ -113,6 +113,17 @@ export const WORKBENCH_MESSAGES = {
     zh: '选中文本弹出快捷菜单条',
     en: 'Show a quick action bar when text is selected',
   },
+  'quick.blur': { zh: '译文模糊遮罩', en: 'Blur translations' },
+  'quick.blurDesc': { zh: '悬停或点击才清晰显示译文', en: 'Hover or click to reveal clearly' },
+  'quick.subExportTitle': { zh: '本页视频字幕导出', en: 'Export page video subtitles' },
+  'quick.subExportNone': { zh: '当前页未检测到已加载的视频字幕轨', en: 'No loaded video subtitle tracks on this page' },
+  'quick.subExportReady': {
+    zh: '已捕获 {total} 条字幕（已译 {done} 条）',
+    en: 'Captured {total} cues ({done} translated)',
+  },
+  'quick.exportSrt': { zh: '导出 .srt', en: 'Export .srt' },
+  'quick.exportMd': { zh: '导出 Markdown', en: 'Export Markdown' },
+  'quick.openPdf': { zh: 'PDF 双语阅读器', en: 'PDF Bilingual Reader' },
   'quick.more': { zh: '更多配置与多模型管理', en: 'More settings and models' },
   'quick.moreDesc': {
     zh: '在宽屏设置中心管理 Qwen3 / 混元 / TranslateGemma 多模型并行启用、Kokoro 神经语音与分场景编排。',

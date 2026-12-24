@@ -36,6 +36,7 @@ export const CONTENT_MESSAGES = {
   'menu.localModel': { zh: '用本地模型精翻', en: 'Refine with local model' },
   'menu.togglePage': { zh: '翻译 / 还原当前网页', en: 'Translate / restore this page' },
   'menu.openPanel': { zh: '打开墨译翻译浮窗', en: 'Open InkTrans panel' },
+  'menu.openPdf': { zh: '打开 PDF 双语阅读器', en: 'Open PDF bilingual reader' },
   'menu.openOptions': { zh: '打开设置与模型中心', en: 'Open settings and model center' },
   'menu.hideOnSite': { zh: '在此网站隐藏划词条', en: 'Hide selection bar on this site' },
 
@@ -46,6 +47,9 @@ export const CONTENT_MESSAGES = {
   'card.speak': { zh: '朗读', en: 'Read aloud' },
   'card.stopSpeak': { zh: '停止', en: 'Stop' },
   'card.retry': { zh: '重译', en: 'Retry' },
+  'card.saveVocab': { zh: '收藏', en: 'Save' },
+  'card.savedVocab': { zh: '已收藏', en: 'Saved' },
+  'card.saveFailed': { zh: '收藏失败', en: 'Save failed' },
   'card.copy': { zh: '复制', en: 'Copy' },
   'card.copied': { zh: '已复制', en: 'Copied' },
   'card.error': { zh: '出错', en: 'Error' },

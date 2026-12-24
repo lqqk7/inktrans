@@ -1,6 +1,13 @@
 import { translateWithChromeApi } from '../engines/chrome-translator.js';
+import { validateLoopbackBaseUrl } from '../engines/local-openai.js';
 import { OPTIONS_MESSAGES, type OptionsMessageKey } from '../i18n/options.js';
 import { localizeRuntimeText } from '../i18n/runtime.js';
+import {
+  buildBackupPayload,
+  exportGlossaryCsv,
+  exportVocabAnkiTsv,
+  parseGlossaryBatchText,
+} from '../shared/backup.js';
 import { applyDomTranslations, createTranslator, resolveLocale, type ResolvedLocale } from '../shared/i18n.js';
 import { languageDisplayName, LANGUAGES } from '../shared/languages.js';
 import type { AppStateResponse, StreamPortServerMessage } from '../shared/messages.js';
@@ -33,8 +40,10 @@ import type {
   ModelMirrorId,
   SceneEngineOption,
   TranslateScene,
+  TranslationStyle,
   TtsEngineId,
   UILocale,
+  VocabItem,
 } from '../shared/types.js';
 
 let settings: InkTransSettings = { ...DEFAULT_SETTINGS };
@@ -47,6 +56,9 @@ let allModelsStatus: AllModelsStatus | null = null;
 let kokoroStatus: KokoroStatus | null = null;
 let glossary: GlossaryEntry[] = [];
 let history: HistoryItem[] = [];
+let vocab: VocabItem[] = [];
+let vocabFilter = '';
+let pendingBackupImportMode: 'merge' | 'replace' = 'merge';
 let port: chrome.runtime.Port | null = null;
 let locale: ResolvedLocale = resolveLocale(settings.uiLocale);
 // 最近一次已应用到静态 DOM 的语言，null 表示尚未应用
@@ -213,6 +225,15 @@ function populateEngineSelects() {
       const stateTag = getModelLoadStateTag(m.id);
       opts.push(
         `<option value="${m.id}">${escapeHtml(`${pick(m.shortLabel, m.shortLabelEn)} · ${sizeShort}${stateTag}`)}</option>`,
+      );
+    }
+    if (
+      settings.localOpenAi?.enabled ||
+      settings.engine === 'local-openai' ||
+      Object.values(settings.sceneEngines ?? {}).includes('local-openai')
+    ) {
+      opts.push(
+        `<option value="local-openai">${escapeHtml(getEngineDisplayName('local-openai', locale, settings.localOpenAi?.model))}</option>`,
       );
     }
     return opts.join('');
@@ -602,6 +623,14 @@ function renderFormValues() {
   ($('opt-auto-unload') as HTMLSelectElement).value = String(settings.autoUnloadMinutes);
   ($('opt-auto-restore') as HTMLInputElement).checked = settings.autoRestoreOnStartup !== false;
 
+  ($('opt-local-openai-enabled') as HTMLInputElement).checked = Boolean(settings.localOpenAi?.enabled);
+  const urlEl = $('opt-local-openai-url') as HTMLInputElement;
+  if (document.activeElement !== urlEl) urlEl.value = settings.localOpenAi?.baseUrl ?? 'http://127.0.0.1:11434/v1';
+  const modelEl = $('opt-local-openai-model') as HTMLInputElement;
+  if (document.activeElement !== modelEl) modelEl.value = settings.localOpenAi?.model ?? '';
+  const keyEl = $('opt-local-openai-key') as HTMLInputElement;
+  if (document.activeElement !== keyEl) keyEl.value = settings.localOpenAi?.apiKey ?? '';
+
   ($('opt-tts-engine') as HTMLSelectElement).value = settings.ttsEngine;
   ($('opt-kokoro-voice') as HTMLSelectElement).value = settings.kokoroVoice;
   ($('opt-tts-speed') as HTMLSelectElement).value = String(settings.ttsSpeed);
@@ -610,6 +639,9 @@ function renderFormValues() {
   ($('opt-target-lang') as HTMLSelectElement).value = settings.targetLang;
   ($('opt-bilingual-style') as HTMLSelectElement).value = settings.bilingualStyle;
   ($('opt-bilingual-position') as HTMLSelectElement).value = settings.bilingualPosition;
+  ($('opt-translation-style') as HTMLSelectElement).value = settings.translationStyle ?? 'general';
+  ($('opt-bilingual-blur') as HTMLInputElement).checked = Boolean(settings.bilingualBlurMode);
+  ($('opt-use-page-context') as HTMLInputElement).checked = settings.usePageContext !== false;
   ($('opt-translate-title') as HTMLInputElement).checked = settings.translatePageTitle !== false;
   ($('opt-site-continue') as HTMLInputElement).checked = settings.siteAutoContinueEnabled !== false;
   ($('opt-floating-dock') as HTMLInputElement).checked = settings.floatingDockEnabled !== false;
@@ -634,7 +666,10 @@ function renderFormValues() {
 // 正在编辑的词条及草稿；列表因其他页面改动重绘时保留草稿
 let glossaryEditing: { id: string; source: string; target: string } | null = null;
 // 最近一次失败的原始错误，切换语言时重新本地化
-let glossaryError: { key: 'glossary.failed' | 'glossary.fieldsRequired'; raw?: string } | null = null;
+let glossaryError: {
+  key: 'glossary.failed' | 'glossary.fieldsRequired' | 'glossary.batchEmpty';
+  raw?: string;
+} | null = null;
 
 function renderGlossaryMsg() {
   const el = $('opt-glossary-msg');
@@ -643,7 +678,7 @@ function renderGlossaryMsg() {
     ? ''
     : glossaryError.key === 'glossary.failed'
       ? t('glossary.failed', { error: localizeRuntimeText(glossaryError.raw, locale) })
-      : t('glossary.fieldsRequired');
+      : t(glossaryError.key);
 }
 
 /** 执行一次术语表写入，失败时在列表上方提示。 */
@@ -776,6 +811,97 @@ function renderHistory() {
   }
 }
 
+function triggerTextDownload(filename: string, content: string, mime = 'text/plain;charset=utf-8') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function renderVocab() {
+  $('opt-vocab-count').textContent = vocab.length
+    ? t('vocab.count', { count: vocab.length })
+    : t('vocab.countEmpty');
+  const box = $('opt-vocab-list');
+  const q = vocabFilter.trim().toLowerCase();
+  const list = q
+    ? vocab.filter(
+        (v) =>
+          v.word.toLowerCase().includes(q) ||
+          v.translation.toLowerCase().includes(q) ||
+          v.context.toLowerCase().includes(q),
+      )
+    : vocab;
+  if (!list.length) {
+    box.innerHTML = `<div class="muted small">${escapeHtml(t('vocab.empty'))}</div>`;
+    return;
+  }
+  box.innerHTML = '';
+  for (const item of list) {
+    const card = document.createElement('div');
+    card.className = 'vocab-card';
+
+    const top = document.createElement('div');
+    top.className = 'vocab-top';
+    const wordEl = document.createElement('span');
+    wordEl.className = 'vocab-word';
+    wordEl.textContent = item.word;
+
+    const actions = document.createElement('div');
+    actions.className = 'action-group';
+    const btnSpeak = document.createElement('button');
+    btnSpeak.className = 'btn-outline';
+    btnSpeak.textContent = t('vocab.speak');
+    btnSpeak.addEventListener('click', () => {
+      if (settings.ttsEngine === 'kokoro' && /^[A-Za-z0-9\s.,!?;:'"()-]+$/.test(item.word)) {
+        void sendBg({
+          type: 'KOKORO_SPEAK',
+          text: item.word,
+          voice: settings.kokoroVoice,
+          speed: settings.ttsSpeed,
+        }).catch(() => {});
+      } else if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(item.word);
+        u.rate = settings.ttsSpeed || 1;
+        window.speechSynthesis.speak(u);
+      }
+    });
+    const btnDel = document.createElement('button');
+    btnDel.className = 'btn-ghost-danger';
+    btnDel.textContent = t('glossary.delete');
+    btnDel.addEventListener('click', async () => {
+      vocab = await sendBg<VocabItem[]>({ type: 'VOCAB_DELETE', id: item.id });
+      renderVocab();
+    });
+    actions.append(btnSpeak, btnDel);
+    top.append(wordEl, actions);
+
+    const transEl = document.createElement('div');
+    transEl.className = 'vocab-trans';
+    transEl.textContent = item.translation;
+    card.append(top, transEl);
+
+    if (item.context) {
+      const ctxEl = document.createElement('div');
+      ctxEl.className = 'vocab-ctx';
+      ctxEl.textContent = item.context;
+      card.appendChild(ctxEl);
+    }
+
+    if (item.pageTitle || item.pageUrl) {
+      const metaEl = document.createElement('div');
+      metaEl.className = 'vocab-meta';
+      metaEl.textContent = item.pageTitle || item.pageUrl;
+      card.appendChild(metaEl);
+    }
+    box.appendChild(card);
+  }
+}
+
 function renderAll() {
   syncLocale();
   renderSidebarHardware();
@@ -785,6 +911,7 @@ function renderAll() {
   populateEngineSelects();
   renderFormValues();
   renderGlossary();
+  renderVocab();
   renderHistory();
 }
 
@@ -930,6 +1057,117 @@ function bindEvents() {
   });
   $('opt-auto-restore').addEventListener('change', async (e) => {
     await patchSettings({ autoRestoreOnStartup: (e.target as HTMLInputElement).checked });
+  });
+
+  // Sidebar PDF reader button
+  $('btn-sidebar-open-pdf').addEventListener('click', () => {
+    void sendBg({ type: 'OPEN_PDF_READER' });
+  });
+
+  // Local OpenAI-compatible loopback server controls (Ollama / LM Studio / oMLX)
+  const saveLocalOpenAiPatch = async (patch: Partial<InkTransSettings['localOpenAi']>) => {
+    await patchSettings({
+      localOpenAi: {
+        ...settings.localOpenAi,
+        ...patch,
+      },
+    });
+  };
+  $('opt-local-openai-enabled').addEventListener('change', async (e) => {
+    const chk = e.target as HTMLInputElement;
+    const enabled = chk.checked;
+    const statusEl = $('local-openai-status');
+    if (enabled) {
+      const rawUrl = ($('opt-local-openai-url') as HTMLInputElement).value.trim() || settings.localOpenAi.baseUrl;
+      try {
+        const { baseUrl, originPattern } = validateLoopbackBaseUrl(rawUrl);
+        const granted = await chrome.permissions.request({ origins: [originPattern] });
+        if (!granted) {
+          chk.checked = false;
+          statusEl.textContent = t('localApi.permDenied');
+          return;
+        }
+        await saveLocalOpenAiPatch({ enabled: true, baseUrl });
+      } catch (err) {
+        chk.checked = false;
+        statusEl.textContent = localizeRuntimeText(
+          err instanceof Error ? err.message : String(err),
+          locale,
+        );
+      }
+      return;
+    }
+    const patch: Partial<InkTransSettings> = {
+      localOpenAi: { ...settings.localOpenAi, enabled: false },
+    };
+    if (settings.engine === 'local-openai') {
+      patch.engine = 'chrome';
+    }
+    if (Object.values(settings.sceneEngines).includes('local-openai')) {
+      const nextScenes = { ...settings.sceneEngines };
+      for (const scene of Object.keys(nextScenes) as TranslateScene[]) {
+        if (nextScenes[scene] === 'local-openai') {
+          nextScenes[scene] = 'inherit';
+        }
+      }
+      patch.sceneEngines = nextScenes;
+    }
+    await patchSettings(patch);
+  });
+  $('opt-local-openai-url').addEventListener('change', (e) => {
+    void saveLocalOpenAiPatch({ baseUrl: (e.target as HTMLInputElement).value.trim() });
+  });
+  $('opt-local-openai-model').addEventListener('change', (e) => {
+    void saveLocalOpenAiPatch({ model: (e.target as HTMLInputElement).value.trim() });
+  });
+  $('opt-local-openai-key').addEventListener('change', (e) => {
+    void saveLocalOpenAiPatch({ apiKey: (e.target as HTMLInputElement).value.trim() });
+  });
+  $('btn-preset-ollama').addEventListener('click', () => {
+    ($('opt-local-openai-url') as HTMLInputElement).value = 'http://127.0.0.1:11434/v1';
+    void saveLocalOpenAiPatch({ baseUrl: 'http://127.0.0.1:11434/v1' });
+  });
+  $('btn-preset-lmstudio').addEventListener('click', () => {
+    ($('opt-local-openai-url') as HTMLInputElement).value = 'http://127.0.0.1:1234/v1';
+    void saveLocalOpenAiPatch({ baseUrl: 'http://127.0.0.1:1234/v1' });
+  });
+  $('btn-preset-omlx').addEventListener('click', () => {
+    ($('opt-local-openai-url') as HTMLInputElement).value = 'http://127.0.0.1:8000/v1';
+    void saveLocalOpenAiPatch({ baseUrl: 'http://127.0.0.1:8000/v1' });
+  });
+  $('btn-local-openai-detect').addEventListener('click', async () => {
+    const statusEl = $('local-openai-status');
+    const rawUrl = ($('opt-local-openai-url') as HTMLInputElement).value.trim();
+    const apiKey = ($('opt-local-openai-key') as HTMLInputElement).value.trim();
+    try {
+      const { baseUrl, originPattern } = validateLoopbackBaseUrl(rawUrl);
+      const granted = await chrome.permissions.request({ origins: [originPattern] });
+      if (!granted) {
+        statusEl.textContent = t('localApi.permDenied');
+        return;
+      }
+      statusEl.textContent = t('localApi.detecting');
+      const models = await sendBg<string[]>({
+        type: 'LOCAL_OPENAI_LIST_MODELS',
+        config: { baseUrl, apiKey },
+      });
+      const datalist = $('local-openai-models-datalist');
+      datalist.innerHTML = models.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('');
+      const modelInput = $('opt-local-openai-model') as HTMLInputElement;
+      if (models.length > 0 && !modelInput.value.trim()) {
+        modelInput.value = models[0];
+        await saveLocalOpenAiPatch({ baseUrl, apiKey, model: models[0], enabled: true });
+      } else {
+        await saveLocalOpenAiPatch({ baseUrl, apiKey, enabled: true });
+      }
+      statusEl.textContent =
+        models.length > 0 ? t('localApi.detected', { count: models.length }) : t('localApi.detectedEmpty');
+    } catch (err) {
+      statusEl.textContent = localizeRuntimeText(
+        err instanceof Error ? err.message : String(err),
+        locale,
+      );
+    }
   });
 
   // Chrome warmup
@@ -1115,6 +1353,17 @@ function bindEvents() {
       bilingualPosition: (e.target as HTMLSelectElement).value as BilingualPosition,
     });
   });
+  $('opt-translation-style').addEventListener('change', (e) => {
+    void patchSettings({
+      translationStyle: (e.target as HTMLSelectElement).value as TranslationStyle,
+    });
+  });
+  $('opt-bilingual-blur').addEventListener('change', (e) => {
+    void patchSettings({ bilingualBlurMode: (e.target as HTMLInputElement).checked });
+  });
+  $('opt-use-page-context').addEventListener('change', (e) => {
+    void patchSettings({ usePageContext: (e.target as HTMLInputElement).checked });
+  });
   $('opt-translate-title').addEventListener('change', (e) => {
     void patchSettings({ translatePageTitle: (e.target as HTMLInputElement).checked });
   });
@@ -1205,6 +1454,94 @@ function bindEvents() {
     }
     renderGlossary();
   });
+  $('btn-gloss-batch-toggle').addEventListener('click', () => {
+    $('gloss-batch-box').classList.toggle('hidden');
+  });
+  $('btn-gloss-export-csv').addEventListener('click', () => {
+    triggerTextDownload('inktrans-glossary.csv', exportGlossaryCsv(glossary), 'text/csv;charset=utf-8');
+  });
+  $('btn-gloss-batch-apply').addEventListener('click', async () => {
+    const raw = ($('txt-gloss-batch') as HTMLTextAreaElement).value;
+    const parsed = parseGlossaryBatchText(raw);
+    if (!parsed.length) {
+      glossaryError = { key: 'glossary.batchEmpty' };
+      renderGlossaryMsg();
+      return;
+    }
+    let okCount = 0;
+    for (const entry of parsed) {
+      if (await runGlossaryOp({ type: 'GLOSSARY_UPSERT', entry })) okCount += 1;
+    }
+    ($('txt-gloss-batch') as HTMLTextAreaElement).value = '';
+    $('gloss-batch-box').classList.add('hidden');
+    const msgEl = $('opt-glossary-msg');
+    msgEl.textContent = t('glossary.batchImported', { count: okCount });
+    msgEl.classList.remove('hidden');
+    renderGlossary();
+  });
+
+  // Vocabulary notebook
+  $('opt-vocab-search').addEventListener('input', (e) => {
+    vocabFilter = (e.target as HTMLInputElement).value;
+    renderVocab();
+  });
+  $('btn-vocab-export-anki').addEventListener('click', () => {
+    triggerTextDownload('inktrans-anki.tsv', exportVocabAnkiTsv(vocab), 'text/tab-separated-values;charset=utf-8');
+  });
+  $('btn-vocab-clear').addEventListener('click', async () => {
+    vocab = await sendBg<VocabItem[]>({ type: 'CLEAR_VOCAB' });
+    renderVocab();
+  });
+
+  // Backup & Restore
+  const backupFileInput = $('backup-file-input') as HTMLInputElement;
+  $('btn-backup-export').addEventListener('click', () => {
+    const payload = buildBackupPayload({ settings, glossary, vocab, history });
+    const stamp = new Date().toISOString().slice(0, 10);
+    triggerTextDownload(
+      `inktrans-backup-${stamp}.json`,
+      JSON.stringify(payload, null, 2),
+      'application/json;charset=utf-8',
+    );
+  });
+  $('btn-backup-import-merge').addEventListener('click', () => {
+    pendingBackupImportMode = 'merge';
+    backupFileInput.click();
+  });
+  $('btn-backup-import-replace').addEventListener('click', () => {
+    pendingBackupImportMode = 'replace';
+    backupFileInput.click();
+  });
+  backupFileInput.addEventListener('change', async () => {
+    const file = backupFileInput.files?.[0];
+    backupFileInput.value = '';
+    if (!file) return;
+    const msgEl = $('backup-msg');
+    try {
+      const rawJson = await file.text();
+      const restored = await sendBg<{
+        settings: InkTransSettings;
+        glossary: GlossaryEntry[];
+        vocab: VocabItem[];
+      }>({
+        type: 'IMPORT_BACKUP',
+        rawJson,
+        mode: pendingBackupImportMode,
+      });
+      settings = restored.settings;
+      glossary = restored.glossary;
+      vocab = restored.vocab;
+      msgEl.textContent = t('backup.done', { gloss: glossary.length, vocab: vocab.length });
+      msgEl.classList.remove('hidden');
+      renderAll();
+    } catch (err) {
+      msgEl.textContent = t('backup.failed', {
+        error: localizeRuntimeText(err instanceof Error ? err.message : String(err), locale),
+      });
+      msgEl.classList.remove('hidden');
+    }
+  });
+
   $('btn-opt-clear-history').addEventListener('click', async () => {
     history = await sendBg<HistoryItem[]>({ type: 'CLEAR_HISTORY' });
     renderHistory();
@@ -1247,6 +1584,7 @@ async function init() {
     kokoroStatus = state.kokoroStatus;
     glossary = state.glossary;
     history = state.history;
+    vocab = state.vocab ?? [];
     renderAll();
   } catch (err) {
     console.error('Failed to load InkTrans options state:', err);
@@ -1262,6 +1600,11 @@ async function init() {
         ? (glossaryChange.newValue as GlossaryEntry[])
         : [];
       renderGlossary();
+    }
+    const vocabChange = changes[STORAGE_KEYS.VOCAB];
+    if (vocabChange) {
+      vocab = Array.isArray(vocabChange.newValue) ? (vocabChange.newValue as VocabItem[]) : [];
+      renderVocab();
     }
     const change = changes[STORAGE_KEYS.SETTINGS];
     if (!change?.newValue) return;

@@ -1018,7 +1018,279 @@ async function run() {
       assert.equal(fallbackRes.data.mode, 'options');
     })();
 
-    console.log(`\nAll ${passed}/14 E2E checks passed with zero uncaught errors.`);
+    // Scenario 10: Blur translation mask & subtitle SRT/Markdown export
+    await check('Scenario 10: Blur mask mode blurs translations until clicked and subtitle export produces valid SRT/MD', async () => {
+      // Enable blur mode and verify attribute on translated test page
+      await evalPanel(`
+        chrome.runtime.sendMessage({
+          type: 'UPDATE_SETTINGS',
+          patch: { bilingualBlurMode: true, engine: 'chrome', sceneEngines: { page: 'inherit', selection: 'inherit', input: 'inherit', subtitle: 'inherit', panel: 'inherit' } }
+        })
+      `);
+      await waitUntil(() => evalPage(`document.documentElement.dataset.inktransBlur === '1'`), 5000);
+      const revealedOk = await evalPage(`(() => {
+        const el = document.querySelector('inktrans-bilingual');
+        if (!el) return false;
+        el.click();
+        return el.classList.contains('inktrans-revealed');
+      })()`);
+      assert.equal(revealedOk, true);
+
+      // Restore blur mode off
+      await evalPanel(`chrome.runtime.sendMessage({ type: 'UPDATE_SETTINGS', patch: { bilingualBlurMode: false } })`);
+      await waitUntil(() => evalPage(`!document.documentElement.dataset.inktransBlur`), 5000);
+
+      // Re-activate fixture page tab (Scenario 9 activated Options tab)
+      await client.send('Target.activateTarget', { targetId: pageTargetId });
+      await new Promise((r) => setTimeout(r, 250));
+
+      // Verify subtitle export API from the active test page (which captured video subtitles in Scenario 5)
+      const srtRes = await evalPanel(`chrome.runtime.sendMessage({ type: 'EXPORT_PAGE_SUBTITLES', format: 'srt' })`);
+      assert.equal(srtRes.ok, true, `SRT export failed: ${JSON.stringify(srtRes)}`);
+      assert.equal(srtRes.data.ok, true);
+      assert.ok(srtRes.data.cueCount >= 1, `Expected cueCount >= 1, got ${JSON.stringify(srtRes.data)}`);
+      assert.match(srtRes.data.content, /00:00:\d\d,\d\d\d --> 00:00:\d\d,\d\d\d/);
+
+      const mdRes = await evalPanel(`chrome.runtime.sendMessage({ type: 'EXPORT_PAGE_SUBTITLES', format: 'md' })`);
+      assert.equal(mdRes.ok, true, `MD export failed: ${JSON.stringify(mdRes)}`);
+      assert.equal(mdRes.data.ok, true);
+      assert.match(mdRes.data.content, /^# /);
+    })();
+
+    // Scenario 11: Vocabulary notebook, batch glossary import, JSON backup/restore & loopback URL guard
+    await check('Scenario 11: Vocab save, batch glossary import, JSON backup merge, and loopback-only URL guard', async () => {
+      const vocabAddRes = await evalPanel(`
+        chrome.runtime.sendMessage({
+          type: 'VOCAB_ADD',
+          item: {
+            word: 'ephemeral',
+            translation: '短暂的',
+            context: 'An ephemeral cache is cleared after closing the tab.',
+            sourceLang: 'en',
+            targetLang: 'zh',
+            pageTitle: 'Local Browser Translation Guide',
+            pageUrl: 'http://127.0.0.1/guide'
+          }
+        })
+      `);
+      assert.equal(vocabAddRes.ok, true);
+      assert.ok(vocabAddRes.data.some((v) => v.word === 'ephemeral'));
+
+      // Open options page directly on Glossary / Vocab / Backup section
+      const { targetId: dataTargetId } = await client.send('Target.createTarget', {
+        url: `chrome-extension://${extId}/options.html`,
+      });
+      const { sessionId: dataSession } = await client.send('Target.attachToTarget', {
+        targetId: dataTargetId,
+        flatten: true,
+      });
+      await client.send('Runtime.enable', {}, dataSession);
+      await client.send('Page.enable', {}, dataSession);
+      await client.send('Target.activateTarget', { targetId: dataTargetId });
+
+      const evalData = async (expr) => {
+        const r = await client.send(
+          'Runtime.evaluate',
+          { expression: expr, awaitPromise: true, returnByValue: true },
+          dataSession,
+        );
+        if (r.exceptionDetails) {
+          throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+        }
+        return r.result?.value;
+      };
+
+      // Verify loopback guard rejects cloud URL immediately in Models section
+      await waitUntil(() => evalData(`Boolean(document.getElementById('opt-local-openai-url'))`), 5000);
+      await evalData(`(() => {
+        document.getElementById('opt-local-openai-url').value = 'https://api.openai.com/v1';
+        document.getElementById('btn-local-openai-detect').click();
+      })()`);
+      const guardMsg = await waitUntil(
+        () => evalData(`document.getElementById('local-openai-status')?.textContent?.trim() || null`),
+        3000,
+      );
+      assert.match(guardMsg, /回环|loopback/i);
+      // Restore default Ollama preset
+      await evalData(`document.getElementById('btn-preset-ollama').click()`);
+
+      // Switch to Data (Glossary / Vocab / Backup) section & test batch glossary import
+      await evalData(`document.querySelector('[data-section="data"]').click()`);
+      await evalData(`(() => {
+        document.getElementById('btn-gloss-batch-toggle').click();
+        document.getElementById('txt-gloss-batch').value = 'WebGPU = 网页图形接口\\nKV Cache -> 键值缓存';
+        document.getElementById('btn-gloss-batch-apply').click();
+      })()`);
+
+      const dataSnap = await waitUntil(async () => {
+        return evalData(`(() => {
+          const glossText = document.getElementById('opt-glossary-list')?.textContent || '';
+          const vocabText = document.getElementById('opt-vocab-list')?.textContent || '';
+          if (!glossText.includes('KV Cache') || !vocabText.includes('ephemeral')) return null;
+          return { glossText, vocabText };
+        })()`);
+      }, 5000);
+      assert.ok(dataSnap.glossText.includes('WebGPU'));
+      assert.ok(dataSnap.vocabText.includes('短暂的'));
+
+      // Verify backup JSON merge import via background message
+      const backupPayload = JSON.stringify({
+        app: 'inktrans',
+        schemaVersion: 1,
+        exportedAt: new Date().toISOString(),
+        settings: { translationStyle: 'tech' },
+        glossary: [{ id: 'g_bkp_1', source: 'Loopback', target: '本地回环' }],
+        vocab: [{
+          id: 'v_bkp_1',
+          word: 'idempotent',
+          translation: '幂等的',
+          context: 'PUT requests should be idempotent.',
+          sourceLang: 'en',
+          targetLang: 'zh',
+          pageTitle: 'HTTP RFC',
+          pageUrl: 'https://example.com/rfc',
+          createdAt: Date.now(),
+        }],
+        history: [],
+      });
+      const impRes = await evalData(`chrome.runtime.sendMessage({ type: 'IMPORT_BACKUP', rawJson: ${JSON.stringify(backupPayload)}, mode: 'merge' })`);
+      assert.equal(impRes.ok, true);
+      assert.equal(impRes.data.settings.translationStyle, 'tech');
+      assert.ok(impRes.data.glossary.some((g) => g.source === 'Loopback'));
+      assert.ok(impRes.data.vocab.some((v) => v.word === 'idempotent'));
+
+      if (process.env.INKTRANS_DATA_SHOT) {
+        await new Promise((r) => setTimeout(r, 300));
+        const shot = await client.send('Page.captureScreenshot', { format: 'png' }, dataSession);
+        fs.writeFileSync(process.env.INKTRANS_DATA_SHOT, Buffer.from(shot.data, 'base64'));
+      }
+    })();
+
+    // Scenario 12: 100% Local Bilingual PDF Reader (pdf.html)
+    await check('Scenario 12: Local PDF Reader renders PDF canvas, extracts paragraphs, and translates side-by-side locally', async () => {
+      // Construct a minimal spec-compliant PDF-1.4 document using standard Helvetica font
+      const stream = [
+        'BT',
+        '/F1 18 Tf',
+        '72 720 Td',
+        '(Local Privacy-First Translation) Tj',
+        '/F1 11 Tf',
+        '0 -32 Td',
+        '(InkTrans translates documents locally inside your browser.) Tj',
+        '0 -16 Td',
+        '(No paragraph is ever uploaded to any cloud server.) Tj',
+        '0 -32 Td',
+        '(Side-by-side bilingual layout keeps original figures intact.) Tj',
+        'ET',
+      ].join('\n');
+      const objects = [
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+        '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+        '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+        `5 0 obj\n<< /Length ${Buffer.byteLength(stream, 'utf8')} >>\nstream\n${stream}\nendstream\nendobj\n`,
+      ];
+      let pdfStr = '%PDF-1.4\n';
+      const offsets = [0];
+      for (const obj of objects) {
+        offsets.push(Buffer.byteLength(pdfStr, 'utf8'));
+        pdfStr += obj;
+      }
+      const xrefOffset = Buffer.byteLength(pdfStr, 'utf8');
+      pdfStr += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+      for (let i = 1; i <= objects.length; i++) {
+        pdfStr += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+      }
+      pdfStr += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+      const pdfBase64 = Buffer.from(pdfStr, 'utf8').toString('base64');
+
+      const { targetId: pdfTargetId } = await client.send('Target.createTarget', {
+        url: `chrome-extension://${extId}/pdf.html`,
+      });
+      const { sessionId: pdfSession } = await client.send('Target.attachToTarget', {
+        targetId: pdfTargetId,
+        flatten: true,
+      });
+      await client.send('Runtime.enable', {}, pdfSession);
+      await client.send('Page.enable', {}, pdfSession);
+      await client.send('Target.activateTarget', { targetId: pdfTargetId });
+
+      const evalPdf = async (expr) => {
+        const r = await client.send(
+          'Runtime.evaluate',
+          { expression: expr, awaitPromise: true, returnByValue: true },
+          pdfSession,
+        );
+        if (r.exceptionDetails) {
+          throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+        }
+        return r.result?.value;
+      };
+
+      // Wait for pdf.js module init() & bindEvents() to complete (target-lang options populated)
+      await waitUntil(() => evalPdf(`document.querySelectorAll('#sel-target-lang option').length > 5`), 8000);
+
+      // Feed synthetic PDF file into #file-input via DataTransfer
+      await evalPdf(`(() => {
+        const bin = atob(${JSON.stringify(pdfBase64)});
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const file = new File([bytes], 'inktrans-paper.pdf', { type: 'application/pdf' });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        const input = document.getElementById('file-input');
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+
+      let pdfLoaded;
+      try {
+        pdfLoaded = await waitUntil(async () => {
+          return evalPdf(`(() => {
+            const canvas = document.getElementById('pdf-canvas');
+            const cards = document.querySelectorAll('.para-card');
+            if (!canvas || canvas.width < 100 || cards.length < 3) return null;
+            return {
+              width: canvas.width,
+              height: canvas.height,
+              cardCount: cards.length,
+              firstSrc: cards[0].querySelector('.para-src')?.textContent || '',
+            };
+          })()`);
+        }, 15000);
+      } catch (err) {
+        const diag = await evalPdf(`({
+          status: document.getElementById('status-text')?.textContent,
+          canvasW: document.getElementById('pdf-canvas')?.width,
+          cards: document.querySelectorAll('.para-card').length,
+          workspaceHidden: document.getElementById('workspace')?.classList.contains('hidden'),
+        })`);
+        throw new Error(`Scenario 12 load failed: ${err.message} diag=${JSON.stringify(diag)}`);
+      }
+      assert.ok(pdfLoaded.cardCount >= 3);
+      assert.match(pdfLoaded.firstSrc, /Local Privacy-First Translation/);
+
+      // Trigger local translation of current page
+      await evalPdf(`document.getElementById('btn-translate-page').click()`);
+      const pdfTranslated = await waitUntil(async () => {
+        return evalPdf(`(() => {
+          const trans = [...document.querySelectorAll('.para-tgt:not(.pending):not(.error)')].map((el) => el.textContent?.trim() || '');
+          if (trans.length < 3) return null;
+          if (!trans.every((t) => /[\\u4e00-\\u9fff]/.test(t))) return null;
+          return trans;
+        })()`);
+      }, 20000);
+      assert.ok(pdfTranslated.length >= 3);
+
+      // Capture real screenshot of the rendered & translated bilingual PDF reader!
+      if (process.env.INKTRANS_PDF_SHOT) {
+        await new Promise((r) => setTimeout(r, 300));
+        const shot = await client.send('Page.captureScreenshot', { format: 'png' }, pdfSession);
+        fs.writeFileSync(process.env.INKTRANS_PDF_SHOT, Buffer.from(shot.data, 'base64'));
+      }
+    })();
+
+    console.log(`\nAll ${passed}/17 E2E checks passed with zero uncaught errors.`);
   } finally {
     if (client) client.close();
     chrome.kill('SIGTERM');

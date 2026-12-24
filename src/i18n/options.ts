@@ -14,8 +14,9 @@ export const OPTIONS_MESSAGES = {
   'nav.webpage': { zh: '网页与排版', en: 'Pages & Layout' },
   'nav.interaction': { zh: '划词与输入框', en: 'Selection & Input' },
   'nav.subtitle': { zh: '视频双语字幕', en: 'Video Subtitles' },
-  'nav.data': { zh: '术语表与历史', en: 'Glossary & History' },
+  'nav.data': { zh: '数据与生词本', en: 'Data & Vocabulary' },
   'nav.about': { zh: '关于与赞赏', en: 'About & Support' },
+  'sidebar.openPdf': { zh: '打开 PDF 双语阅读器', en: 'Open Bilingual PDF Reader' },
 
   // 侧边栏底部
   'sidebar.uiLang': { zh: '界面语言', en: 'Interface language' },
@@ -92,6 +93,29 @@ export const OPTIONS_MESSAGES = {
     zh: '本地 WebGPU 开源翻译大模型（可同时启用多个 · 按需下载缓存）',
     en: 'Local WebGPU translation models (enable several at once · downloaded on demand)',
   },
+  'models.loopbackGroup': {
+    zh: '本机兼容模型服务（Ollama / LM Studio / oMLX · 仅限本机回环地址）',
+    en: 'Local OpenAI-compatible server (Ollama / LM Studio / oMLX · loopback only)',
+  },
+  'localApi.title': { zh: '本机模型服务（OpenAI 兼容接口）', en: 'Local Model Server (OpenAI-compatible)' },
+  'localApi.tag': { zh: '仅限本机 · 零云端', en: 'Loopback only · Zero cloud' },
+  'localApi.desc': {
+    zh: '直接连接你本机已在运行的 Ollama、LM Studio 或 oMLX，复用更大参数本地模型。为守住零云端上传底线，仅允许 http://127.0.0.1 / localhost / [::1] 回环地址，并通过 Chrome 按需权限授权。',
+    en: 'Connect directly to Ollama, LM Studio, or oMLX running on this machine. Only loopback http://127.0.0.1 / localhost / [::1] addresses are permitted via Chrome optional host permissions.',
+  },
+  'localApi.enable': { zh: '启用本机模型服务（作为可选翻译引擎）', en: 'Enable local model server as a translation engine' },
+  'localApi.baseUrl': { zh: '服务基础地址（仅回环）', en: 'Server base URL (loopback only)' },
+  'localApi.model': { zh: '模型名称', en: 'Model name' },
+  'localApi.modelPlaceholder': { zh: '例如 qwen3:8b 或点右侧探测列表', en: 'e.g. qwen3:8b or detect models' },
+  'localApi.apiKey': { zh: '本地访问令牌（选填，留空不发）', en: 'Local token (optional)' },
+  'localApi.detect': { zh: '授权并探测模型', en: 'Authorize & detect models' },
+  'localApi.detecting': { zh: '正在连接本机服务...', en: 'Connecting to local server...' },
+  'localApi.detected': { zh: '连接成功，发现 {count} 个本机模型', en: 'Connected — found {count} local models' },
+  'localApi.detectedEmpty': { zh: '连接成功，但服务未返回模型列表，可手动填写模型名', en: 'Connected, but no models were listed; enter a model name manually' },
+  'localApi.permDenied': { zh: '未授予本机回环访问权限，已取消连接', en: 'Loopback host permission was not granted' },
+  'localApi.presetOllama': { zh: '填入 Ollama (:11434)', en: 'Ollama (:11434)' },
+  'localApi.presetLmStudio': { zh: '填入 LM Studio (:1234)', en: 'LM Studio (:1234)' },
+  'localApi.presetOmlx': { zh: '填入 oMLX (:8000)', en: 'oMLX (:8000)' },
   'models.ttsGroup': { zh: '本地神经语音合成（划词朗读 TTS）', en: 'Local neural speech (read-aloud TTS)' },
 
   // 规格表通用标签
@@ -397,7 +421,7 @@ export const OPTIONS_MESSAGES = {
   'subtitle.size.lg': { zh: '醒目（大）', en: 'Large' },
 
   // 术语表与历史
-  'data.title': { zh: '术语表与本地历史', en: 'Glossary & Local History' },
+  'data.title': { zh: '数据、生词本与备份', en: 'Data, Vocabulary & Backup' },
   'data.intro': {
     zh: '术语表在混元 1.8B 与 Qwen3 0.6B 翻译时自动按命中词条注入；全部记录仅保存在浏览器本地。',
     en: 'Matching glossary terms are applied automatically when translating with HY-MT 1.8B or Qwen3 0.6B. Everything is stored only in this browser.',
@@ -413,6 +437,61 @@ export const OPTIONS_MESSAGES = {
   'glossary.fieldsRequired': { zh: '原文和译文都不能为空。', en: 'Both the source term and the translation are required.' },
   'glossary.failed': { zh: '术语表保存失败：{error}', en: 'Could not save the glossary: {error}' },
   'glossary.empty': { zh: '暂无术语词条。', en: 'No glossary terms yet.' },
+  'glossary.batchToggle': { zh: '批量导入', en: 'Batch import' },
+  'glossary.exportCsv': { zh: '导出 CSV', en: 'Export CSV' },
+  'glossary.batchPlaceholder': {
+    zh: '每行一条，支持 原文=译文、原文 -> 译文、CSV 或制表符分隔，例如：\nrace condition = 竞态条件\nWebGPU -> WebGPU 图形计算',
+    en: 'One term per line (source=target, source -> target, CSV or TSV), e.g.:\nrace condition = race condition\nWebGPU -> WebGPU compute',
+  },
+  'glossary.batchApply': { zh: '解析并合并导入', en: 'Import & merge' },
+  'glossary.batchImported': { zh: '已导入 {count} 条术语。', en: 'Imported {count} terms.' },
+  'glossary.batchEmpty': { zh: '未识别到有效词条，请检查分隔符。', en: 'No valid entries recognized.' },
+
+  // 译文遮罩与翻译风格
+  'webpage.blur.title': { zh: '译文模糊遮罩（学外语模式）', en: 'Blur translations (language learning mode)' },
+  'webpage.blur.desc': {
+    zh: '双语对照时译文默认轻度模糊，鼠标悬停或点击后清晰显示，强迫先读原文',
+    en: 'Blurs translated text by default; hover or click to reveal clearly so you read the original first',
+  },
+  'webpage.styleHint': { zh: '本地模型翻译风格', en: 'Local LLM translation style' },
+  'webpage.styleHint.general': { zh: '通用自然（默认）', en: 'General & natural (default)' },
+  'webpage.styleHint.tech': { zh: '技术文档（保留代码与术语缩写）', en: 'Technical docs (preserve identifiers & acronyms)' },
+  'webpage.styleHint.academic': { zh: '学术论文（严谨规范）', en: 'Academic papers (formal & precise)' },
+  'webpage.styleHint.social': { zh: '社媒口语（自然地道不生硬）', en: 'Social & conversational (idiomatic)' },
+  'webpage.context.title': { zh: '附带网页 / 文档标题作为轻量语境', en: 'Include page / document title as context' },
+  'webpage.context.desc': {
+    zh: '调用本地大模型或本机服务时自动附带页面标题，提升专业词汇消歧准确度',
+    en: 'Passes the page or PDF title to local LLMs to disambiguate domain terms',
+  },
+
+  // 生词本
+  'vocab.title': { zh: '本地生词本（支持 Anki 导出）', en: 'Local Vocabulary (Anki export)' },
+  'vocab.countEmpty': { zh: '共 0 个生词', en: 'No saved words' },
+  'vocab.count': { zh: '共 {count} 个生词', en: 'Saved words: {count}' },
+  'vocab.searchPlaceholder': { zh: '搜索单词、译文或例句...', en: 'Search words, translations, or context...' },
+  'vocab.exportAnki': { zh: '导出 Anki (.tsv)', en: 'Export Anki (.tsv)' },
+  'vocab.clear': { zh: '清空生词本', en: 'Clear all' },
+  'vocab.speak': { zh: '朗读', en: 'Speak' },
+  'vocab.empty': {
+    zh: '暂无生词。划词翻译或阅读 PDF 时点击「收藏」即可自动记录单词、译文与原句出处。',
+    en: 'No words saved yet. Click “Save” in the selection card or PDF reader to collect words with context.',
+  },
+
+  // 备份与恢复
+  'backup.title': { zh: '配置与数据备份 / 恢复', en: 'Backup & Restore' },
+  'backup.desc': {
+    zh: '导出单个 JSON 文件，包含所有设置、分场景模型配置、域名规则、术语表、生词本与历史记录；适合换电脑或从手动解压版迁移到商店版。',
+    en: 'Exports a single JSON file with all settings, per-scene routing, domain rules, glossary, vocabulary, and history for migrating across devices or installs.',
+  },
+  'backup.export': { zh: '导出 JSON 备份', en: 'Export JSON backup' },
+  'backup.importMerge': { zh: '导入并合并词表', en: 'Import (merge lists)' },
+  'backup.importReplace': { zh: '导入并覆盖恢复', en: 'Import (replace all)' },
+  'backup.done': {
+    zh: '已恢复备份：术语 {gloss} 条、生词 {vocab} 条。',
+    en: 'Backup restored: {gloss} glossary terms, {vocab} vocabulary items.',
+  },
+  'backup.failed': { zh: '导入失败：{error}', en: 'Import failed: {error}' },
+
   'history.title': { zh: '本地翻译历史', en: 'Local translation history' },
   'history.countEmpty': { zh: '共 0 条记录', en: 'No records' },
   'history.count': { zh: '共 {count} 条本地记录', en: 'Local records: {count}' },

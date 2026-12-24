@@ -44,20 +44,21 @@ Requires desktop Chrome 138 or later (hardware acceleration enabled for optional
 
 | Module | What it does |
 | --- | --- |
-| Bilingual Webpages | Viewport-first lazy translation with dynamic scroll tracking (`MutationObserver`); curated layout rules for X, GitHub, Reddit, Hacker News, Medium/Substack, and arXiv; hover + `Option / Alt` single-paragraph toggle, translation above or below original, `<title>` translation, per-domain always/never policies, in-site auto-continue, and lossless DOM restore |
-| Selection Multi-Action Pill | Shadow DOM isolated horizontal pill bar on text selection: instant translate, local LLM refine, Kokoro-82M offline read-aloud, one-click copy, and per-site hide, with streaming output |
+| Bilingual Webpages | Viewport-first lazy translation with dynamic scroll tracking (`MutationObserver`); curated layout rules for X, GitHub, Reddit, Hacker News, Medium/Substack, and arXiv; hover + `Option / Alt` single-paragraph toggle, translation above or below original, **Blur Translation Mask** (hover or click to reveal for language learning), `<title>` translation, per-domain always/never policies, in-site auto-continue, and lossless DOM restore |
+| Local Bilingual PDF Reader | Bundled offline PDF.js renderer: drop any local PDF for side-by-side reading (crisp original canvas on the left, reconstructed paragraphs & local translation on the right), bilingual / target-only / blur views, click-to-locate markers, save to vocabulary, and bilingual Markdown export |
+| Selection Pill & Vocabulary Notebook | Shadow DOM isolated horizontal pill bar on text selection: instant translate, local LLM refine, Kokoro-82M offline read-aloud, one-click copy, and per-site hide; **Save to Vocabulary** with captured context sentence & source link, searchable in Settings with **Anki `.tsv` export** |
 | In-Place Input Translator | Works across `<input>`, `<textarea>`, and `contenteditable` editors (X, GitHub, etc.) via `Alt+E` or triple-space, automatically matching the host page's language |
-| Bilingual Video Subtitles | Passively hooks YouTube `timedtext` tracks, merges fragmented ASR cues into full sentences, prefetches translations ahead of playback (with an inline player toggle and DOM fallback), and translates standard HTML5 `<video>` `<track>` subtitles including fullscreen |
-| Floating Workbench & Settings Center | Lightweight right-edge dock and draggable floating panel on webpages without squeezing layout width; clicking the toolbar icon opens a dedicated sidebar-navigated Settings tab |
-| Multi-Model Pool & 3-State Lifecycle | Enable multiple local models simultaneously and route different scenes independently (with 3 hardware presets). Downloaded models expose clear **Enable (Resident)**, **Unload (free RAM/VRAM, keep cache)**, and **Delete (remove weights)** controls, plus optional auto-restore on Chrome startup |
+| Bilingual Video Subtitles & Export | Passively hooks YouTube `timedtext` tracks, merges fragmented ASR cues into full sentences, prefetches translations ahead of playback (with an inline player toggle and DOM fallback), translates standard HTML5 `<video>` `<track>` subtitles including fullscreen, and exports bilingual **`.srt` & Markdown notes** |
+| Local Models & Loopback Server | In addition to 3 in-browser WebGPU models with 3-state lifecycle controls, connect a **local OpenAI-compatible loopback server (Ollama / LM Studio / oMLX)** via on-demand optional loopback permissions (`127.0.0.1` / `localhost` / `[::1]` only); supports **4 translation styles** (General / Tech / Academic / Social) and page title context hints |
+| Glossary, Backup & Settings Center | Lightweight right-edge dock & draggable floating panel on webpages; dedicated Settings tab with **batch glossary import** (`=` / `->` / CSV / TSV), CSV export, and **single-file JSON backup & restore** (merge or replace) |
 
-| Model & Voice Library | Per-Scene Multi-Model Routing |
+| Local Bilingual PDF Reader (100% Offline) | Local Models & Loopback Server (Ollama / oMLX) |
 | --- | --- |
-| ![Model & Voice Library](store/2-models.png) | ![Per-Scene Multi-Model Routing](store/3-scenes.png) |
+| ![Local Bilingual PDF Reader](store/6-pdf.png) | ![Model & Loopback Library](store/2-models.png) |
 
-| Selection Multi-Action Pill | About & Optional Tips |
+| Glossary, Vocabulary (Anki) & Backup | Selection Multi-Action Pill |
 | --- | --- |
-| ![Selection Multi-Action Pill](store/4-selection.png) | ![About & Optional Tips](store/5-about.png) |
+| ![Data & Vocabulary](store/7-data.png) | ![Selection Multi-Action Pill](store/4-selection.png) |
 
 ## Local Model Guide
 
@@ -105,7 +106,7 @@ pnpm typecheck      # TypeScript check
 pnpm test           # unit tests
 pnpm build          # build extension into dist/
 pnpm zip            # create release/inktrans-<version>.zip + SHA-256
-pnpm test:e2e       # real Chrome end-to-end suite (14)
+pnpm test:e2e       # real Chrome end-to-end suite (17)
 ```
 
 ## License

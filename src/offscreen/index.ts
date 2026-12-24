@@ -510,6 +510,8 @@ async function handleTranslate(
       mirror: payload.mirror,
       modelDtype: payload.modelDtype,
       maxResidentModels: payload.maxResidentModels,
+      style: payload.style,
+      contextHint: payload.contextHint,
     }),
   );
 

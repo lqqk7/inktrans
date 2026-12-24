@@ -6,11 +6,13 @@ import type {
   HistoryItem,
   InkTransSettings,
   KokoroStatus,
+  LocalOpenAiConfig,
   LocalTranslationModelId,
   ModelMirrorId,
   ModelStatus,
   TranslateRequest,
   TranslateResult,
+  VocabItem,
 } from './types.js';
 
 export type RuntimeMessage =
@@ -48,10 +50,23 @@ export type RuntimeMessage =
   | { type: 'GLOSSARY_DELETE'; id: string }
   | { type: 'GET_HISTORY' }
   | { type: 'CLEAR_HISTORY' }
+  | { type: 'GET_VOCAB' }
+  | { type: 'VOCAB_ADD'; item: Omit<VocabItem, 'id' | 'createdAt'> & { id?: string; createdAt?: number } }
+  | { type: 'VOCAB_DELETE'; id: string }
+  | { type: 'SAVE_VOCAB'; items: VocabItem[] }
+  | { type: 'CLEAR_VOCAB' }
+  | { type: 'LOCAL_OPENAI_LIST_MODELS'; config?: Pick<LocalOpenAiConfig, 'baseUrl' | 'apiKey'> }
+  | {
+      type: 'IMPORT_BACKUP';
+      rawJson: string;
+      mode: 'replace' | 'merge';
+    }
   | { type: 'OPEN_OPTIONS_PAGE'; section?: string }
+  | { type: 'OPEN_PDF_READER' }
   | { type: 'TOGGLE_FLOATING_PANEL'; tabId?: number }
   | { type: 'TOGGLE_PAGE_TRANSLATE'; tabId?: number }
   | { type: 'GET_PAGE_TRANSLATE_STATE'; tabId?: number }
+  | { type: 'EXPORT_PAGE_SUBTITLES'; format: 'srt' | 'md'; tabId?: number }
   | { type: 'BROADCAST_SETTINGS'; settings: InkTransSettings }
   | { type: 'MODEL_STATUS_EVENT'; status: ModelStatus; allModels?: AllModelsStatus }
   | { type: 'KOKORO_STATUS_EVENT'; status: KokoroStatus }
@@ -141,6 +156,7 @@ export interface AppStateResponse {
   kokoroStatus: KokoroStatus;
   glossary: GlossaryEntry[];
   history: HistoryItem[];
+  vocab: VocabItem[];
 }
 
 export type StreamPortClientMessage =

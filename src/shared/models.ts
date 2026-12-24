@@ -157,6 +157,7 @@ export function normalizeEngineId(
   fallbackLocal: LocalTranslationModelId = 'hy-mt-1.8b',
 ): EngineId {
   if (raw === 'chrome') return 'chrome';
+  if (raw === 'local-openai') return 'local-openai';
   if (raw === 'hy-mt') return fallbackLocal;
   if (isLocalModelId(raw)) return raw;
   return 'chrome';
@@ -166,9 +167,17 @@ export function getLocalModelSpec(id: LocalTranslationModelId | undefined): Loca
   return LOCAL_MODEL_MAP.get(id ?? 'hy-mt-1.8b') ?? LOCAL_TRANSLATION_MODELS[1];
 }
 
-export function getEngineDisplayName(engine: EngineId, locale: DisplayLocale = 'zh'): string {
+export function getEngineDisplayName(
+  engine: EngineId,
+  locale: DisplayLocale = 'zh',
+  localOpenAiModel?: string,
+): string {
   if (engine === 'chrome') {
     return locale === 'en' ? CHROME_BUILTIN_SPEC.shortLabelEn : CHROME_BUILTIN_SPEC.shortLabel;
+  }
+  if (engine === 'local-openai') {
+    const base = locale === 'en' ? 'Local API' : '本机服务';
+    return localOpenAiModel?.trim() ? `${base} (${localOpenAiModel.trim()})` : base;
   }
   const spec = getLocalModelSpec(engine);
   return locale === 'en' ? spec.shortLabelEn : spec.shortLabel;

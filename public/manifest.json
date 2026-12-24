@@ -3,7 +3,7 @@
   "name": "__MSG_extName__",
   "short_name": "__MSG_extShortName__",
   "description": "__MSG_extDescription__",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "default_locale": "zh_CN",
   "options_ui": {
     "page": "options.html",
@@ -36,6 +36,11 @@
     "https://*.hf.co/*",
     "https://hf-mirror.com/*",
     "https://*.hf-mirror.com/*"
+  ],
+  "optional_host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "http://[::1]/*"
   ],
   "web_accessible_resources": [
     {
