@@ -2,7 +2,7 @@
 
 **已上架**　[从 Chrome 应用商店安装墨译](https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb)
 
-扩展 ID 为 `nfliboaeadadophfcmldafkhhefpninb`。2026 年 12 月 14 日核验中英文公开页面，版本均为 0.4.0。
+扩展 ID 为 `nfliboaeadadophfcmldafkhhefpninb`。2026 年 12 月 25 日核验中英文公开页面，版本均为 0.5.0。
 
 ## 0.4.0 提审记录
 
@@ -259,4 +259,5 @@ Use desktop Chrome 138+ with built-in translation available. Allow any requested
 | 商店公开发布 | 已上架 | [Chrome 应用商店](https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb) · 0.4.0 |
 | 安装入口 | 已更新 | 中英文 README 已添加商店徽章和安装链接，[v0.4.0 发布说明](https://github.com/lqqk7/inktrans/releases/tag/v0.4.0) 已同步提供商店及手动安装方式 |
 | [GitHub v0.4.3](https://github.com/lqqk7/inktrans/releases/tag/v0.4.3) | 已发布 | 安装包 `release/inktrans-0.4.3.zip` |
-| [GitHub v0.5.0](https://github.com/lqqk7/inktrans/releases/tag/v0.5.0) | 待提交 | 安装包 `release/inktrans-0.5.0.zip`（新增本地双语 PDF 阅读器、本机回环模型服务、生词本 Anki 导出、字幕 SRT/MD 导出、模糊遮罩与风格语境、JSON 备份恢复与批量术语表） |
+| [GitHub v0.5.0](https://github.com/lqqk7/inktrans/releases/tag/v0.5.0) | 已发布 | 安装包 `release/inktrans-0.5.0.zip`（新增本地双语 PDF 阅读器、本机回环模型服务、生词本 Anki 导出、字幕 SRT/MD 导出、模糊遮罩与风格语境、JSON 备份恢复与批量术语表） |
+| Chrome 商店 0.5.0 | 已上架 | [中文商品页](https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb?hl=zh-CN)和[英文商品页](https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb?hl=en)均显示版本 0.5.0，更新日期为 2026 年 12 月 25 日 |
