@@ -1,5 +1,14 @@
+# 打包使用 Transformers 的浏览器入口，跳过包含多平台二进制文件的 Node.js 运行库。
+overrides:
+  '@huggingface/transformers>onnxruntime-node': '-'
+
+# 4.3.2 的浏览器入口直接导入 Tensor，保留原先由 onnxruntime-node 引入的版本。
+packageExtensions:
+  '@huggingface/transformers@4.3.2':
+    dependencies:
+      onnxruntime-common: 1.30.0
+
 allowBuilds:
   esbuild: true
-  onnxruntime-node: false
   protobufjs: false
   sharp: false

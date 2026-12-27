@@ -107,7 +107,9 @@
 
 ## 开发
 
-环境要求：Node.js 20+、pnpm 9+、桌面版 Chrome 138+（端到端测试需要本机安装 Chrome）。
+开发需要 Node.js 20+ 和 pnpm（推荐 12）。端到端测试还需要桌面版 Chrome 138+。
+
+请用 pnpm 安装依赖。`pnpm-workspace.yaml` 会跳过 Transformers.js 的多平台原生包 `onnxruntime-node`，扩展使用的 `onnxruntime-web` 和 WebAssembly 文件仍会随扩展打包。
 
 ```bash
 pnpm install        # 安装依赖

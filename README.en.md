@@ -98,7 +98,9 @@ InkTrans is free forever; tips are entirely optional. This is a WeChat tip code:
 
 ## Development
 
-Requires Node.js 20+, pnpm 9+, and desktop Chrome 138+ for end-to-end tests.
+Development requires Node.js 20+ and pnpm (version 12 recommended). End-to-end tests also require desktop Chrome 138+.
+
+Use pnpm to install dependencies. The configuration in `pnpm-workspace.yaml` skips the native `onnxruntime-node` binaries that Transformers.js ships for multiple platforms. The extension still bundles `onnxruntime-web` and its WebAssembly files.
 
 ```bash
 pnpm install        # install dependencies
