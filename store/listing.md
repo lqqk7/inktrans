@@ -1,8 +1,8 @@
-# 墨译 InkTrans 0.5.0 · Chrome 应用商店发布材料
+# 墨译 InkTrans 0.5.1 · Chrome 应用商店发布材料
 
 **已上架**　[从 Chrome 应用商店安装墨译](https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb)
 
-扩展 ID 为 `nfliboaeadadophfcmldafkhhefpninb`。2026 年 12 月 25 日核验中英文公开页面，版本均为 0.5.0。
+扩展 ID 为 `nfliboaeadadophfcmldafkhhefpninb`。2026 年 12 月 31 日提交 0.5.1 时，商店后台显示公开版为 0.5.0，0.5.1 待审核，已勾选审核通过后自动发布。
 
 ## 0.4.0 提审记录
 
@@ -261,3 +261,5 @@ Use desktop Chrome 138+ with built-in translation available. Allow any requested
 | [GitHub v0.4.3](https://github.com/lqqk7/inktrans/releases/tag/v0.4.3) | 已发布 | 安装包 `release/inktrans-0.4.3.zip` |
 | [GitHub v0.5.0](https://github.com/lqqk7/inktrans/releases/tag/v0.5.0) | 已发布 | 安装包 `release/inktrans-0.5.0.zip`（新增本地双语 PDF 阅读器、本机回环模型服务、生词本 Anki 导出、字幕 SRT/MD 导出、模糊遮罩与风格语境、JSON 备份恢复与批量术语表） |
 | Chrome 商店 0.5.0 | 已上架 | [中文商品页](https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb?hl=zh-CN)和[英文商品页](https://chromewebstore.google.com/detail/nfliboaeadadophfcmldafkhhefpninb?hl=en)均显示版本 0.5.0，更新日期为 2026 年 12 月 25 日 |
+| [GitHub v0.5.1](https://github.com/lqqk7/inktrans/releases/tag/v0.5.1) | 已发布 | 安装包 `release/inktrans-0.5.1.zip`。本地模型异常时自动重载并重试一次，整页翻译显示加载进度和失败原因，支持重试或切换引擎继续翻译。 |
+| Chrome 商店 0.5.1 | 待审核 | 2026 年 12 月 31 日使用与 GitHub Release 一致的 ZIP 提审，已勾选「审核通过后自动发布」。后台回执为「已将您的扩展程序提交送审」。 |
