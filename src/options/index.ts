@@ -195,6 +195,7 @@ function getModelLoadStateTag(id: LocalTranslationModelId): string {
   const st = allModelsStatus?.models[id];
   if (!st) return t('engine.state.notDownloaded');
   if (st.state === 'ready') return t('engine.state.ready');
+  if (st.state === 'error') return t('engine.state.error');
   if (st.state === 'loading') return t('engine.state.loading');
   if (st.state === 'downloading') return t('engine.state.downloading');
   return st.cached ? t('engine.state.notLoaded') : t('engine.state.notDownloaded');
@@ -313,7 +314,7 @@ function renderLocalModelCardHtml(spec: LocalModelSpec): string {
         : t('model.pill.loading');
     pillCls = 'busy';
   } else if (state === 'error') {
-    pillText = t('model.pill.error');
+    pillText = t('model.pill.fault');
     pillCls = 'busy';
   } else if (isDownloaded) {
     pillText = isEnabled ? t('model.pill.cachedPending') : t('model.pill.unloaded');

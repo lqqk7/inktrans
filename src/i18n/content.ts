@@ -102,6 +102,32 @@ export const CONTENT_MESSAGES = {
 
   // 整页翻译
   'page.loading': { zh: '墨译中...', en: 'Translating...' },
+  'page.model.loading': { zh: '正在加载 {engine}…', en: 'Loading {engine}…' },
+  'page.model.downloading': { zh: '正在下载 {engine}…', en: 'Downloading {engine}…' },
+  'page.model.retrying': {
+    zh: '正在重新加载 {engine} 并重试一次…',
+    en: 'Reloading {engine} for one retry…',
+  },
+  'page.model.translating': { zh: '{engine} 正在翻译…', en: 'Translating with {engine}…' },
+  'page.failure.load': { zh: '{engine} 加载失败', en: 'Failed to load {engine}' },
+  'page.failure.inference': { zh: '{engine} 推理失败', en: '{engine} inference failed' },
+  'page.failure.worker': { zh: '{engine} 运行进程异常', en: '{engine} worker failed' },
+  'page.modelError': {
+    zh: '{failure}（点击重试）：{error}',
+    en: '{failure} (click to retry): {error}',
+  },
+  'page.modelRetried': {
+    zh: '{failure}（已重试 1 次，点击重试）：{error}',
+    en: '{failure} (retried once, click to retry): {error}',
+  },
+  'page.noResponse': {
+    zh: '翻译服务未返回结果，请刷新页面后重试',
+    en: 'No response from the translation service. Reload the page and try again.',
+  },
+  'page.noReason': {
+    zh: '未收到具体原因，请在墨译设置中检查模型状态',
+    en: 'No reason was provided. Check the model status in InkTrans settings.',
+  },
   'page.errorRetry': {
     zh: '翻译失败（点击重试）：{error}',
     en: 'Translation failed (click to retry): {error}',

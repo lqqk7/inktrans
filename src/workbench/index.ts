@@ -138,9 +138,11 @@ function renderEngineSelector() {
             ? t('engine.state.loading')
             : st?.state === 'downloading'
               ? t('engine.state.downloading')
-              : st?.cached
-                ? t('engine.state.cached')
-                : t('engine.state.missing');
+              : st?.state === 'error'
+                ? t('engine.state.error')
+                : st?.cached
+                  ? t('engine.state.cached')
+                  : t('engine.state.missing');
       opts.push(`<option value="${m.id}">${escapeHtml(engineName(m.id) + tag)}</option>`);
     }
   }

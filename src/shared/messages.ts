@@ -15,7 +15,48 @@ import type {
   VocabItem,
 } from './types.js';
 
+export type PageModelProgress = {
+  type: 'PAGE_MODEL_PROGRESS';
+  requestId: string;
+  stage: 'loading' | 'downloading' | 'retrying' | 'translating';
+};
+
+export type TranslationFailure = {
+  ok: false;
+  error: string;
+  modelFailure?: 'load' | 'inference' | 'worker';
+  retried?: boolean;
+};
+
+// Error 的自定义字段无法可靠地跨 Worker 和扩展消息传递。只对明确的模型故障重试。
+export class ModelExecutionError extends Error {
+  constructor(
+    message: string,
+    readonly modelFailure: NonNullable<TranslationFailure['modelFailure']>,
+    readonly retried = false,
+  ) {
+    super(message);
+  }
+}
+
+export function translationFailure(err: unknown): TranslationFailure {
+  const error = err instanceof Error ? err.message : String(err);
+  if (err instanceof ModelExecutionError) {
+    return { ok: false, error, modelFailure: err.modelFailure, retried: err.retried };
+  }
+  return { ok: false, error };
+}
+
+export function responseError(resp: TranslationFailure): Error {
+  const message = resp.error || 'Unknown error';
+  return resp.modelFailure
+    ? new ModelExecutionError(message, resp.modelFailure, resp.retried)
+    : new Error(message);
+}
+
 export type RuntimeMessage =
+  | PageModelProgress
+  | { type: 'PAGE_TRANSLATE_ABORT'; requestId: string }
   | { type: 'GET_STATE' }
   | { type: 'UPDATE_SETTINGS'; patch: Partial<InkTransSettings> }
   // 内容脚本可用的窄接口：在后台对单个域名做读改写，content 只能改当前页面所在域名

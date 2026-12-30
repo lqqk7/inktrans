@@ -121,6 +121,46 @@ describe('background message sender gating', () => {
 });
 
 describe('aborted translations', () => {
+  it('routes page progress and cancellation to the originating document and propagates the final reason', async () => {
+    const origin = { ...contentScript, documentId: 'page-1', frameId: 0 };
+    const requestId = 'full-page';
+    const progress = { type: 'PAGE_MODEL_PROGRESS', requestId, stage: 'retrying' };
+    const abort = { type: 'PAGE_TRANSLATE_ABORT', requestId };
+    const failure = { ok: false, error: 'GPU device lost', modelFailure: 'inference', retried: true };
+    const started = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<typeof failure>();
+    const updates: unknown[] = [];
+    const previous = chrome.tabs.sendMessage;
+    chrome.tabs.sendMessage = async (...args) => { updates.push(args); };
+    offscreenCalls.length = 0;
+    offscreenReply = (message) => {
+      if (message.type !== 'OFFSCREEN_TRANSLATE') return { ok: true };
+      started.resolve();
+      return result.promise;
+    };
+    try {
+      const pending = send({ type: 'TRANSLATE', payload: {
+        requestId, engine: 'hy-mt-1.8b', scene: 'page', sourceLang: 'en', targetLang: 'zh',
+        text: 'Example for the page progress channel.',
+      } }, origin);
+      await started.promise;
+      receive(progress, contentScript, () => {});
+      receive(progress, extensionPage, () => {});
+      await send(abort, { ...origin, documentId: 'page-2' });
+      await send(abort, { ...origin, tab: { id: 42 } });
+      assert.equal(offscreenCalls.length, 1);
+      await send(abort, origin);
+      assert.deepEqual(offscreenCalls[1], { type: 'OFFSCREEN_ABORT', target: 'offscreen', requestId });
+      result.resolve(failure);
+      assert.deepEqual(await pending, failure);
+      receive(progress, extensionPage, () => {});
+      assert.deepEqual(updates, [[7, progress, { documentId: 'page-1' }]]);
+    } finally {
+      chrome.tabs.sendMessage = previous;
+      result.resolve(failure);
+    }
+  });
+
   it('never caches or records history for an aborted (partial) result', async () => {
     store.inktrans_history = [];
     store.inktrans_settings = { engine: 'hy-mt-1.8b', enabledLocalModels: ['hy-mt-1.8b'] };

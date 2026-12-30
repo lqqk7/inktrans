@@ -100,6 +100,11 @@ chrome.storage.local
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return false;
 
+  if (msg.type === 'PAGE_MODEL_PROGRESS') {
+    pageTranslator.onModelProgress(msg);
+    return false;
+  }
+
   if (msg.type === 'BROADCAST_SETTINGS' && msg.settings) {
     applySettings(mergeSettings(msg.settings as Partial<InkTransSettings>), false);
     return false;

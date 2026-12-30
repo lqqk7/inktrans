@@ -1,13 +1,14 @@
 import { localizeRuntimeText } from '../i18n/runtime.js';
-import { contentLocale, t } from '../i18n/content.js';
+import { contentLocale, engineName, t } from '../i18n/content.js';
 import { shouldSkipTranslation } from '../shared/languages.js';
+import { translationFailure, type PageModelProgress, type TranslationFailure } from '../shared/messages.js';
 import { isLocalModelId } from '../shared/models.js';
 import {
   matchCuratedSiteRule,
   resolveEngineForScene,
   type SiteRule,
 } from '../shared/rules.js';
-import type { BilingualStyle, InkTransSettings, TranslateResult } from '../shared/types.js';
+import type { BilingualStyle, EngineId, InkTransSettings, TranslateResult } from '../shared/types.js';
 
 const STYLE_ID = 'inktrans-page-styles';
 const ATTR_MARKED = 'data-inktrans-marked';
@@ -71,6 +72,24 @@ const RECHECK_QUIET_MS = 800;
 const RETRANSLATE_WINDOW_MS = 60_000;
 const RETRANSLATE_MAX = 3;
 
+type PageResponse = { ok: true; data: TranslateResult } | TranslationFailure;
+type ProgressHandler = (stage: PageModelProgress['stage']) => void;
+
+function failureText(engine: EngineId, response: TranslationFailure): string {
+  const reason = response.error?.trim() ?? '';
+  if (response.modelFailure && isLocalModelId(engine)) {
+    const failure = t(`page.failure.${response.modelFailure}`, { engine: engineName(engine) });
+    return t(response.retried ? 'page.modelRetried' : 'page.modelError', {
+      failure,
+      error: localizeRuntimeText(reason, contentLocale()) || t('page.noReason'),
+    });
+  }
+  if (/Extension context invalidated/i.test(reason)) return t('common.extensionUpdatedRetry');
+  const disconnected = /receiving end does not exist|message (?:channel|port) closed/i.test(reason);
+  const error = !reason || disconnected ? t('page.noResponse') : localizeRuntimeText(reason, contentLocale());
+  return t('page.errorRetry', { error });
+}
+
 export class PageTranslator {
   private active = false;
   private settings: InkTransSettings;
@@ -80,7 +99,9 @@ export class PageTranslator {
   private mutationObserver: MutationObserver | null = null;
   private translatedCount = 0;
   private activeRequests = 0;
-  private pendingQueue: HTMLElement[] = [];
+  private pendingQueue: (HTMLElement | 'title')[] = [];
+  private pausedModel: { failure: TranslationFailure; wrap: HTMLElement; target: HTMLElement | 'title' } | null = null;
+  private progressHandlers = new Map<string, ProgressHandler | undefined>();
   private generation = 0;
   private originalTitle: string | null = null;
   private translatedTitle: string | null = null;
@@ -92,8 +113,8 @@ export class PageTranslator {
   private recheckTimer: ReturnType<typeof setTimeout> | null = null;
   // 每个元素因原文变化被重译的时间戳，用于限流（如流式输出、相对时间、行情）
   private retranslateLog = new WeakMap<HTMLElement, number[]>();
-  // 失败译文容器的原始错误信息，界面语言变化时据此重绘提示
-  private wrapErrors = new WeakMap<HTMLElement, string>();
+  // 保留原始阶段与错误，切换语言时重新本地化。
+  private statusText = new WeakMap<HTMLElement, () => string>();
   private appliedLocale = contentLocale();
 
   // Hover single-paragraph translation state
@@ -111,10 +132,12 @@ export class PageTranslator {
   }
 
   public updateSettings(next: InkTransSettings) {
+    const engineChanged = resolveEngineForScene(next, 'page') !== resolveEngineForScene(this.settings, 'page');
     const styleChanged = next.bilingualStyle !== this.settings.bilingualStyle;
     const posChanged = next.bilingualPosition !== this.settings.bilingualPosition;
     const blurChanged = Boolean(next.bilingualBlurMode) !== Boolean(this.settings.bilingualBlurMode);
     this.settings = next;
+    if (engineChanged && this.pausedModel) this.resumePage();
     if (styleChanged) {
       this.applyStyleClass(next.bilingualStyle);
     }
@@ -129,15 +152,53 @@ export class PageTranslator {
     }
   }
 
+  public onModelProgress({ requestId, stage }: PageModelProgress) {
+    this.progressHandlers.get(requestId)?.(stage);
+  }
+
+  private async sendTranslation(
+    kind: 'page' | 'title' | 'selection',
+    engine: EngineId,
+    text: string,
+    onProgress?: ProgressHandler,
+  ): Promise<PageResponse> {
+    const requestId = `${kind}_${crypto.getRandomValues(new Uint32Array(3)).join('_')}`;
+    const scene = kind === 'title' ? 'page' : kind;
+    if (scene === 'page' && isLocalModelId(engine)) this.progressHandlers.set(requestId, onProgress);
+    try {
+      return (await chrome.runtime.sendMessage({
+        type: 'TRANSLATE',
+        payload: {
+          requestId,
+          text,
+          sourceLang: this.settings.sourceLang,
+          targetLang: this.settings.targetLang,
+          engine,
+          scene,
+          stream: false,
+          saveHistory: false,
+          useGlossary: true,
+          contextHint: kind === 'title' ? undefined : this.originalTitle || document.title || undefined,
+        },
+      })) ?? { ok: false, error: '' };
+    } catch (err) {
+      return translationFailure(err);
+    } finally {
+      this.progressHandlers.delete(requestId);
+    }
+  }
+
+  private showStatus(wrap: HTMLElement, render: () => string) {
+    this.statusText.set(wrap, render);
+    wrap.textContent = render();
+  }
+
   // 界面语言变化时只刷新加载中与失败的占位文案，已完成的译文不动
   private refreshStatusWraps() {
     this.appliedLocale = contentLocale();
-    document.querySelectorAll<HTMLElement>(`${WRAP_TAG}[data-status="loading"]`).forEach((wrap) => {
-      wrap.textContent = t('page.loading');
-    });
-    document.querySelectorAll<HTMLElement>(`${WRAP_TAG}[data-status="error"]`).forEach((wrap) => {
-      const error = this.wrapErrors.get(wrap);
-      if (error !== undefined) wrap.textContent = t('page.errorRetry', { error });
+    document.querySelectorAll<HTMLElement>(`${WRAP_TAG}:is([data-status="loading"], [data-status="error"])`).forEach((wrap) => {
+      const render = this.statusText.get(wrap);
+      if (render) wrap.textContent = render();
     });
   }
 
@@ -168,10 +229,6 @@ export class PageTranslator {
     this.applyStyleClass(this.settings.bilingualStyle);
     this.applyBlurMode(Boolean(this.settings.bilingualBlurMode));
 
-    if (this.settings.translatePageTitle) {
-      void this.translateDocumentTitle(this.generation);
-    }
-
     this.intersectionObserver = new IntersectionObserver(
       (entries) => {
         if (!this.active) return;
@@ -187,7 +244,14 @@ export class PageTranslator {
       { rootMargin: '420px 0px' },
     );
 
+    const localPage = isLocalModelId(resolveEngineForScene(this.settings, 'page'));
+    if (this.settings.translatePageTitle && !localPage) void this.translateDocumentTitle(this.generation);
     this.scanRoot(document.body);
+    if (this.settings.translatePageTitle && localPage) {
+      // 首屏正文先发起加载并展示进度。标题与正文共享并发限制和故障暂停。
+      this.pendingQueue.push('title');
+      void this.drainQueue();
+    }
 
     this.mutationObserver = new MutationObserver((mutations) => {
       if (!this.active) return;
@@ -300,6 +364,16 @@ export class PageTranslator {
     this.recheckSet.clear();
     this.active = false;
     this.generation += 1;
+    this.activeRequests = 0;
+    for (const requestId of this.progressHandlers.keys()) {
+      try {
+        chrome.runtime.sendMessage({ type: 'PAGE_TRANSLATE_ABORT', requestId }).catch(() => {});
+      } catch {
+        // 扩展上下文失效时，仍然要还原原文。
+      }
+    }
+    this.progressHandlers.clear();
+    this.pausedModel = null;
     this.pendingQueue = [];
     this.intersectionObserver?.disconnect();
     this.intersectionObserver = null;
@@ -434,34 +508,42 @@ export class PageTranslator {
     const raw = titleAtStart.trim();
     if (!raw || shouldSkipTranslation(raw)) return;
 
-    try {
-      const engine = resolveEngineForScene(this.settings, 'page');
-      const resp = (await chrome.runtime.sendMessage({
-        type: 'TRANSLATE',
-        payload: {
-          requestId: `title_${Date.now()}`,
-          text: raw,
-          sourceLang: this.settings.sourceLang,
-          targetLang: this.settings.targetLang,
-          engine,
-          scene: 'page',
-          stream: false,
-          saveHistory: false,
-          useGlossary: true,
-        },
-      })) as { ok: true; data: TranslateResult } | { ok: false; error: string };
-
-      if (!this.active || gen !== this.generation) return;
-      // 请求期间标题已被页面改动则放弃写入
-      if (document.title !== titleAtStart) return;
-      const translatedTitle = resp?.ok ? resp.data.translatedText.trim() : '';
-      if (translatedTitle && translatedTitle !== raw) {
-        this.originalTitle = titleAtStart;
-        this.translatedTitle = translatedTitle;
-        document.title = translatedTitle;
+    const engine = resolveEngineForScene(this.settings, 'page');
+    // 标题没有正文容器。仅在确实发生加载或模型故障时临时显示状态。
+    let notice: HTMLElement | undefined;
+    const showNotice = (state: 'loading' | 'error', render: () => string) => {
+      if (!notice) {
+        notice = document.createElement(WRAP_TAG);
+        notice.setAttribute('translate', 'no');
+        notice.setAttribute('data-title-status', '');
+        notice.setAttribute('role', 'status');
+        document.body.appendChild(notice);
       }
-    } catch {
-      // ignore title translation errors
+      notice.setAttribute('data-status', state);
+      this.showStatus(notice, render);
+      return notice;
+    };
+    const resp = await this.sendTranslation('title', engine, raw, (stage) => {
+      if (this.active && gen === this.generation) {
+        showNotice('loading', () => t(`page.model.${stage}`, { engine: engineName(engine) }));
+      }
+    });
+    if (!this.active || gen !== this.generation) return;
+    if (!resp.ok && resp.modelFailure && isLocalModelId(engine) && engine === resolveEngineForScene(this.settings, 'page')) {
+      const wrap = showNotice('error', () => failureText(engine, resp));
+      this.pausedModel = { failure: resp, wrap, target: 'title' };
+      wrap.onclick = () => this.resumePage();
+      return;
+    }
+    notice?.remove();
+    if (!resp.ok) return;
+    // 请求期间标题已被页面改动则放弃写入
+    if (document.title !== titleAtStart) return;
+    const translatedTitle = resp.data.translatedText.trim();
+    if (translatedTitle && translatedTitle !== raw) {
+      this.originalTitle = titleAtStart;
+      this.translatedTitle = translatedTitle;
+      document.title = translatedTitle;
     }
   }
 
@@ -531,6 +613,21 @@ export class PageTranslator {
       html[data-inktrans-blur="1"] ${WRAP_TAG}[data-status="done"]:hover,
       html[data-inktrans-blur="1"] ${WRAP_TAG}[data-status="done"].inktrans-revealed {
         filter: none;
+      }
+      html[data-inktrans-style] ${WRAP_TAG}[data-title-status] {
+        position: fixed;
+        right: 16px;
+        bottom: 16px;
+        z-index: 2147483646;
+        max-width: min(380px, 80vw);
+        padding: 10px 14px;
+        border-radius: 8px;
+        font: 14px/1.5 system-ui, sans-serif;
+        opacity: 1;
+        color-scheme: light dark;
+        background: Canvas;
+        color: CanvasText;
+        box-shadow: 0 2px 14px #0003;
       }
     `;
     document.head.appendChild(style);
@@ -644,14 +741,35 @@ export class PageTranslator {
     void this.drainQueue();
   }
 
+  private resumePage() {
+    if (!this.pausedModel) return;
+    const { target, wrap } = this.pausedModel;
+    this.pausedModel = null;
+    if (target === 'title') {
+      wrap.remove();
+      this.pendingQueue.unshift('title');
+    } else if (target.isConnected) {
+      target.setAttribute(ATTR_STATE, 'pending');
+      this.pendingQueue.unshift(target);
+    }
+    void this.drainQueue();
+  }
+
   private async drainQueue() {
     const pageEngine = resolveEngineForScene(this.settings, 'page');
     const maxConcurrency = isLocalModelId(pageEngine) ? 1 : 4;
     while (this.active && this.activeRequests < maxConcurrency && this.pendingQueue.length > 0) {
+      // 同一模型重载失败后只显示一个可点击的错误，避免每段都再重载一次。
+      if (this.pausedModel?.wrap.isConnected) return;
       const el = this.pendingQueue.shift()!;
-      if (!el.isConnected || el.getAttribute(ATTR_STATE) !== 'pending') continue;
+      if (el === 'title') {
+        if (this.pausedModel) continue;
+      } else if (!el.isConnected || el.getAttribute(ATTR_STATE) !== 'pending') continue;
+      const gen = this.generation;
       this.activeRequests += 1;
-      this.translateElement(el, this.generation, false).finally(() => {
+      const task = el === 'title' ? this.translateDocumentTitle(gen) : this.translateElement(el, gen, false);
+      task.finally(() => {
+        if (gen !== this.generation) return;
         this.activeRequests -= 1;
         void this.drainQueue();
       });
@@ -675,68 +793,61 @@ export class PageTranslator {
       this.insertWrapAtPosition(el, wrap);
     }
     wrap.setAttribute('data-status', 'loading');
-    wrap.textContent = t('page.loading');
+    wrap.onclick = null;
+    this.showStatus(wrap, () => t('page.loading'));
 
     const scene = isHoverSingle ? 'selection' : 'page';
     const engine = resolveEngineForScene(this.settings, scene);
+    const isCurrent = () => this.isResultStillValid(el, wrap, token, gen, isHoverSingle);
+    const paused = isHoverSingle ? null : this.pausedModel;
+    const resp = paused?.failure ?? await this.sendTranslation(scene, engine, text, (stage) => {
+      if (isCurrent()) this.showStatus(wrap, () => t(`page.model.${stage}`, { engine: engineName(engine) }));
+    });
+    if (!isCurrent()) return;
 
-    try {
-      const resp = (await chrome.runtime.sendMessage({
-        type: 'TRANSLATE',
-        payload: {
-          requestId: `${scene}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          text,
-          sourceLang: this.settings.sourceLang,
-          targetLang: this.settings.targetLang,
-          engine,
-          scene,
-          stream: false,
-          saveHistory: false,
-          useGlossary: true,
-          contextHint: this.originalTitle || document.title || undefined,
-        },
-      })) as { ok: true; data: TranslateResult } | { ok: false; error: string };
-
-      if (!this.isResultStillValid(el, wrap, token, gen, isHoverSingle)) return;
-
-      if (!resp || !resp.ok) {
-        throw new Error(resp?.error ? localizeRuntimeText(resp.error, contentLocale()) : t('common.translateFailed'));
-      }
-
-      const translated = resp.data.translatedText.trim();
-      if (!translated || translated === text) {
-        wrap.remove();
-        el.setAttribute(ATTR_STATE, 'done');
-        return;
-      }
-
-      wrap.setAttribute('data-status', 'done');
-      wrap.textContent = translated;
-      wrap.onclick = () => {
-        if (this.settings.bilingualBlurMode) {
-          wrap!.classList.toggle('inktrans-revealed');
-        }
-      };
-      el.classList.add('inktrans-origin-dim');
-      el.setAttribute(ATTR_STATE, 'done');
-      this.translatedCount += 1;
-    } catch (err) {
-      if (!this.isResultStillValid(el, wrap, token, gen, isHoverSingle)) return;
+    if (!resp.ok) {
       el.setAttribute(ATTR_STATE, 'error');
       wrap.setAttribute('data-status', 'error');
-      const error = err instanceof Error ? err.message : String(err);
-      this.wrapErrors.set(wrap, error);
-      wrap.textContent = t('page.errorRetry', { error });
+      if (
+        !isHoverSingle && resp.modelFailure && isLocalModelId(engine) &&
+        engine === resolveEngineForScene(this.settings, 'page')
+      ) {
+        this.pausedModel = { failure: resp, wrap, target: el };
+      }
+      this.showStatus(wrap, () => failureText(engine, resp));
       wrap.onclick = (ev) => {
         ev.stopPropagation();
-        el.setAttribute(ATTR_STATE, 'pending');
+        if (!isCurrent()) return;
         if (isHoverSingle) {
           void this.translateElement(el, this.generation, true);
+        } else if (this.pausedModel?.wrap === wrap) {
+          this.resumePage();
         } else {
+          el.setAttribute(ATTR_STATE, 'pending');
           this.enqueueElement(el);
         }
       };
+      return;
     }
+
+    this.statusText.delete(wrap);
+    const translated = resp.data.translatedText.trim();
+    if (!translated || translated === text) {
+      wrap.remove();
+      el.setAttribute(ATTR_STATE, 'done');
+      return;
+    }
+
+    wrap.setAttribute('data-status', 'done');
+    wrap.textContent = translated;
+    wrap.onclick = () => {
+      if (this.settings.bilingualBlurMode) {
+        wrap!.classList.toggle('inktrans-revealed');
+      }
+    };
+    el.classList.add('inktrans-origin-dim');
+    el.setAttribute(ATTR_STATE, 'done');
+    this.translatedCount += 1;
   }
 
   // 响应回来时元素、译文容器和请求令牌必须仍然对应，否则丢弃结果

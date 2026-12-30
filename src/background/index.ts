@@ -3,11 +3,13 @@ import {
   translateWithLocalOpenAi,
 } from '../engines/local-openai.js';
 import { parseBackupPayload } from '../shared/backup.js';
+import { responseError, translationFailure } from '../shared/messages.js';
 import type {
   AppStateResponse,
   RuntimeMessage,
   StreamPortClientMessage,
   StreamPortServerMessage,
+  TranslationFailure,
 } from '../shared/messages.js';
 import { isLocalModelId } from '../shared/models.js';
 import { resolveLocale, type ResolvedLocale } from '../shared/i18n.js';
@@ -48,6 +50,7 @@ const MAX_CACHE_ENTRIES = 600;
 const translationCache = new Map<string, TranslateResult>();
 
 const streamPortsByRequest = new Map<string, chrome.runtime.Port>();
+const pageRequests = new Map<string, chrome.runtime.MessageSender>();
 const connectedPorts = new Set<chrome.runtime.Port>();
 const localOpenAiAborts = new Map<string, AbortController>();
 
@@ -106,14 +109,14 @@ async function sendToOffscreen<T>(message: RuntimeMessage): Promise<T> {
   await ensureOffscreenDocument();
   const resp = (await chrome.runtime.sendMessage(message)) as
     | { ok: true; data: T }
-    | { ok: false; error: string }
+    | TranslationFailure
     | undefined;
 
   if (!resp) {
     throw new Error('Offscreen 推理引擎无响应');
   }
   if (!resp.ok) {
-    throw new Error(resp.error || '执行失败');
+    throw responseError(resp);
   }
   return resp.data;
 }
@@ -121,6 +124,7 @@ async function sendToOffscreen<T>(message: RuntimeMessage): Promise<T> {
 // 内容脚本可发送的消息（最小集合），其余一律要求来自扩展页面
 const CONTENT_ALLOWED_MESSAGES = new Set<RuntimeMessage['type']>([
   'TRANSLATE',
+  'PAGE_TRANSLATE_ABORT',
   'KOKORO_SPEAK',
   'KOKORO_STOP',
   'OPEN_OPTIONS_PAGE',
@@ -131,6 +135,7 @@ const CONTENT_ALLOWED_MESSAGES = new Set<RuntimeMessage['type']>([
 
 // 仅由 offscreen 发出的内部转发消息
 const OFFSCREEN_RELAY_MESSAGES = new Set<RuntimeMessage['type']>([
+  'PAGE_MODEL_PROGRESS',
   'MODEL_STATUS_EVENT',
   'KOKORO_STATUS_EVENT',
   'OFFSCREEN_STREAM_CHUNK',
@@ -347,7 +352,7 @@ async function executeTranslate(req: TranslateRequest): Promise<TranslateResult>
       localOpenAiAborts.delete(req.requestId);
     }
   } else {
-    result = await sendToOffscreen<TranslateResult>({
+    const task = sendToOffscreen<TranslateResult>({
       type: 'OFFSCREEN_TRANSLATE',
       target: 'offscreen',
       payload: {
@@ -362,6 +367,7 @@ async function executeTranslate(req: TranslateRequest): Promise<TranslateResult>
         autoUnloadMinutes: settings.autoUnloadMinutes,
       },
     });
+    result = await (isLocalModelId(engine) ? withServiceWorkerKeepAlive(task) : task);
   }
 
   // 被中断的残缺译文不进缓存与历史，按失败处理
@@ -677,6 +683,14 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
     return false;
   }
 
+  if (message.type === 'PAGE_MODEL_PROGRESS') {
+    const target = pageRequests.get(message.requestId);
+    if (target?.tab?.id != null) {
+      const options = target.documentId ? { documentId: target.documentId } : { frameId: target.frameId ?? 0 };
+      chrome.tabs.sendMessage(target.tab.id, message, options).catch(() => {});
+    }
+    return false;
+  }
   if (message.type === 'MODEL_STATUS_EVENT' || message.type === 'KOKORO_STATUS_EVENT') {
     broadcastToPorts(message);
     return false;
@@ -786,9 +800,26 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
           sendResponse({ ok: true, data: settings });
           break;
         }
+        case 'PAGE_TRANSLATE_ABORT': {
+          const target = pageRequests.get(message.requestId);
+          if (target?.tab?.id != null && target.tab.id === sender.tab?.id &&
+              target.documentId === sender.documentId && target.frameId === sender.frameId) {
+            pageRequests.delete(message.requestId);
+            await sendToOffscreen({ type: 'OFFSCREEN_ABORT', target: 'offscreen', requestId: message.requestId });
+          }
+          sendResponse({ ok: true });
+          break;
+        }
         case 'TRANSLATE': {
-          const result = await executeTranslate(message.payload);
-          sendResponse({ ok: true, data: result });
+          const req = message.payload;
+          const track = req.scene === 'page' && sender.tab?.id != null && isLocalModelId(req.engine);
+          if (track) pageRequests.set(req.requestId, sender);
+          try {
+            const result = await executeTranslate(req);
+            sendResponse({ ok: true, data: result });
+          } finally {
+            if (track) pageRequests.delete(req.requestId);
+          }
           break;
         }
         case 'DETECT_LANGUAGE': {
@@ -1103,10 +1134,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
           sendResponse({ ok: false, error: 'Unknown message type' });
       }
     } catch (err) {
-      sendResponse({
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      sendResponse(translationFailure(err));
     }
   })();
 

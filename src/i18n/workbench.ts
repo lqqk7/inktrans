@@ -29,6 +29,7 @@ export const WORKBENCH_MESSAGES = {
   'engine.chrome': { zh: 'Chrome 原生', en: 'Chrome built-in' },
   'engine.chromeTag': { zh: '（极速 · 0 MB）', en: ' (fast · 0 MB)' },
   'engine.state.ready': { zh: '（已加载）', en: ' (loaded)' },
+  'engine.state.error': { zh: '（模型异常）', en: ' (model error)' },
   'engine.state.loading': { zh: '（加载中）', en: ' (loading)' },
   'engine.state.downloading': { zh: '（下载中）', en: ' (downloading)' },
   'engine.state.cached': { zh: '（未加载）', en: ' (not loaded)' },

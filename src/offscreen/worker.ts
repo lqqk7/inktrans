@@ -5,6 +5,7 @@ import {
   InterruptableStoppingCriteria,
   type TextGenerationPipeline,
 } from '@huggingface/transformers';
+import { ModelExecutionError, translationFailure } from '../shared/messages.js';
 import { getLocalModelSpec, LOCAL_TRANSLATION_MODELS } from '../shared/models.js';
 import { buildLocalModelMessages, cleanHyMtOutput } from '../shared/prompts.js';
 import { buildModelCachePrefix, MODEL_MIRRORS } from '../shared/storage.js';
@@ -18,7 +19,7 @@ import type {
 } from '../shared/types.js';
 
 type WorkerCommand =
-  | { type: 'INIT_ENV'; wasmBaseUrl: string }
+  | { type: 'INIT_ENV'; wasmBaseUrl: string; previousModels?: AllModelsStatus['models'] }
   | {
       type: 'CHECK_ALL_STATUS';
       id: string;
@@ -356,6 +357,10 @@ async function retirePipeline(pipe: TextGenerationPipeline): Promise<void> {
     run.stopping.interrupt();
   }
   await Promise.all(runs.map((r) => r.done));
+  await releasePipeline(pipe);
+}
+
+async function releasePipeline(pipe: TextGenerationPipeline): Promise<void> {
   try {
     await pipe.dispose();
   } catch {
@@ -413,8 +418,8 @@ async function ensureModelLoaded(
   if (!webgpuSupported) {
     const err =
       '当前设备或浏览器不支持 WebGPU，无法运行本地模型（请检查 Chrome 硬件加速，或继续使用 Chrome 原生翻译）';
-    emitModelStatus(spec.id, { state: 'error', error: err });
-    throw new Error(err);
+    emitModelStatus(spec.id, { state: 'error', error: err, mirror, dtype: resolveDtype(requestedDtype) });
+    throw new ModelExecutionError(err, 'load');
   }
 
   const targetDtype = resolveDtype(requestedDtype);
@@ -548,21 +553,13 @@ function loadModel(
 
       // 加载期间被卸载/删除：释放新实例，不写入常驻表
       if (isCancelled()) {
-        try {
-          await pipe.dispose();
-        } catch {
-          // ignore
-        }
+        await releasePipeline(pipe);
         throw new Error(LOAD_CANCELLED);
       }
 
       const { cachedBytes } = await checkModelCached(spec.id, targetDtype, mirror);
       if (isCancelled()) {
-        try {
-          await pipe.dispose();
-        } catch {
-          // ignore
-        }
+        await releasePipeline(pipe);
         throw new Error(LOAD_CANCELLED);
       }
 
@@ -593,9 +590,9 @@ function loadModel(
       return pipe;
     } catch (err) {
       if (isCancelled()) throw new Error(LOAD_CANCELLED);
-      const message = err instanceof Error ? err.message : String(err);
+      const message = (err instanceof Error ? err.message : String(err)) || 'WebGPU model load failed';
       emitModelStatus(spec.id, { state: 'error', error: message, currentFile: '' });
-      throw err;
+      throw new ModelExecutionError(message, 'load');
     } finally {
       if (loadAbortControllers.get(spec.id) === controller) loadAbortControllers.delete(spec.id);
     }
@@ -656,12 +653,17 @@ async function runTranslate(cmd: Extract<WorkerCommand, { type: 'TRANSLATE' }>) 
     postAbortedResult(cmd.id);
     return;
   }
-  const pipe = await ensureModelLoaded(
-    spec.id,
-    cmd.mirror,
-    cmd.modelDtype,
-    cmd.maxResidentModels,
-  );
+  const gen = currentGen(spec.id);
+  let pipe: TextGenerationPipeline;
+  try {
+    pipe = await ensureModelLoaded(spec.id, cmd.mirror, cmd.modelDtype, cmd.maxResidentModels);
+  } catch (err) {
+    if (abortedRequestIds.delete(cmd.requestId) || gen !== currentGen(spec.id)) {
+      postAbortedResult(cmd.id);
+      return;
+    }
+    throw err;
+  }
   // 加载期间收到 ABORT，或实例在此期间已被卸载
   if (abortedRequestIds.delete(cmd.requestId) || loadedPipelines.get(spec.id)?.pipe !== pipe) {
     postAbortedResult(cmd.id);
@@ -760,6 +762,22 @@ async function runTranslate(cmd: Extract<WorkerCommand, { type: 'TRANSLATE' }>) 
         aborted: run.aborted || stopping.interrupted || undefined,
       },
     });
+  } catch (err) {
+    // 卸载或取消引发的异常不能触发恢复，也不能覆盖刚换上的实例。
+    if (run.aborted || stopping.interrupted || loadedPipelines.get(spec.id)?.pipe !== pipe) {
+      postAbortedResult(cmd.id);
+      return;
+    }
+    loadedPipelines.delete(spec.id);
+    const message = (err instanceof Error ? err.message : String(err)) || 'WebGPU inference failed';
+    emitModelStatus(spec.id, { state: 'error', error: message, currentFile: '' });
+    // 当前推理尚未退出，不能用会等待自身 done 的 retirePipeline。
+    await releasePipeline(pipe);
+    if (run.aborted || gen !== currentGen(spec.id)) {
+      postAbortedResult(cmd.id);
+      return;
+    }
+    throw new ModelExecutionError(message, 'inference');
   } finally {
     if (activeRuns.get(cmd.requestId) === run) activeRuns.delete(cmd.requestId);
     finishRun();
@@ -774,6 +792,8 @@ self.addEventListener('message', async (event: MessageEvent<WorkerCommand>) => {
     switch (cmd.type) {
       case 'INIT_ENV': {
         wasmBaseUrl = cmd.wasmBaseUrl;
+        // 崩溃重建后沿用缓存信息和故障原因，旧的显存实例已经全部失效。
+        if (cmd.previousModels) Object.assign(statuses, cmd.previousModels);
         break;
       }
       case 'CHECK_ALL_STATUS': {
@@ -786,8 +806,12 @@ self.addEventListener('message', async (event: MessageEvent<WorkerCommand>) => {
             cmd.mirror,
           );
           const isLoaded = loadedPipelines.has(spec.id);
-          const curState = statuses[spec.id].state;
+          const previous = statuses[spec.id];
+          const curState = previous.state;
           const isBusy = curState === 'downloading' || curState === 'loading';
+          const keepError =
+            !isLoaded && curState === 'error' && previous.mirror === cmd.mirror &&
+            (!previous.dtype || previous.dtype === targetDtype);
           statuses[spec.id] = {
             ...statuses[spec.id],
             mirror: cmd.mirror,
@@ -799,9 +823,9 @@ self.addEventListener('message', async (event: MessageEvent<WorkerCommand>) => {
             webgpuSupported,
             fp16Supported,
             gpuName,
-            state: isLoaded ? 'ready' : isBusy ? curState : 'idle',
+            state: isLoaded ? 'ready' : isBusy || keepError ? curState : 'idle',
             progress: isLoaded || (!isBusy && cached) ? 100 : isBusy ? statuses[spec.id].progress : 0,
-            error: isBusy ? statuses[spec.id].error : undefined,
+            error: keepError ? previous.error : undefined,
           };
         }
         const snap = buildAllStatusSnapshot();
@@ -850,9 +874,8 @@ self.addEventListener('message', async (event: MessageEvent<WorkerCommand>) => {
       }
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
     if ('id' in cmd && cmd.id) {
-      self.postMessage({ type: 'RESULT', id: cmd.id, ok: false, error: message });
+      self.postMessage({ type: 'RESULT', id: cmd.id, ...translationFailure(err) });
     }
   }
 });

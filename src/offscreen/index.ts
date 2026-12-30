@@ -8,11 +8,18 @@ import {
   normalizeLangCode,
   shouldSkipTranslation,
 } from '../shared/languages.js';
-import type { RuntimeMessage } from '../shared/messages.js';
+import {
+  ModelExecutionError,
+  responseError,
+  translationFailure,
+  type PageModelProgress,
+  type RuntimeMessage,
+} from '../shared/messages.js';
 import {
   getLocalModelSpec,
   isLocalModelId,
   KOKORO_MODEL_ID,
+  LOCAL_TRANSLATION_MODELS,
 } from '../shared/models.js';
 import type {
   AllModelsStatus,
@@ -25,6 +32,8 @@ import type {
 interface PendingCall {
   resolve: (data: unknown) => void;
   reject: (err: Error) => void;
+  modelId?: LocalTranslationModelId;
+  onStatus?: (status: ModelStatus) => void;
 }
 
 let worker: Worker | null = null;
@@ -32,6 +41,14 @@ let kokoroWorker: Worker | null = null;
 let callCounter = 0;
 const pendingCalls = new Map<string, PendingCall>();
 const pendingKokoroCalls = new Map<string, PendingCall>();
+
+// 显式卸载或清缓存后，之前排队、检测语言、等待重试的请求都不能重新唤醒该模型。
+const unloadVersions = new Map<LocalTranslationModelId, number>();
+function invalidateRequests(id?: LocalTranslationModelId) {
+  for (const spec of LOCAL_TRANSLATION_MODELS) {
+    if (!id || spec.id === id) unloadVersions.set(spec.id, (unloadVersions.get(spec.id) ?? 0) + 1);
+  }
+}
 
 let audioCtx: AudioContext | null = null;
 let activeAudioSource: AudioBufferSourceNode | null = null;
@@ -118,6 +135,14 @@ function broadcastKokoroStatus(patch?: Partial<KokoroStatus>) {
     .catch(() => {});
 }
 
+function broadcastModelStatus(status: ModelStatus) {
+  chrome.runtime.sendMessage({
+    type: 'MODEL_STATUS_EVENT',
+    status,
+    allModels: latestAllModels,
+  }).catch(() => {});
+}
+
 function ensureWorker(): Worker {
   if (worker) return worker;
 
@@ -134,13 +159,10 @@ function ensureWorker(): Worker {
       if (msg.allModels) {
         latestAllModels = msg.allModels as AllModelsStatus;
       }
-      chrome.runtime
-        .sendMessage({
-          type: 'MODEL_STATUS_EVENT',
-          status: msg.status as ModelStatus,
-          allModels: latestAllModels,
-        })
-        .catch(() => {});
+      broadcastModelStatus(msg.status);
+      for (const call of pendingCalls.values()) {
+        if (call.modelId === msg.status.localModelId) call.onStatus?.(msg.status);
+      }
       return;
     }
 
@@ -163,7 +185,7 @@ function ensureWorker(): Worker {
         if (msg.ok) {
           entry.resolve(msg.data);
         } else {
-          entry.reject(new Error(msg.error || 'Worker inference error'));
+          entry.reject(responseError(msg));
         }
       }
     }
@@ -176,11 +198,18 @@ function ensureWorker(): Worker {
     w.terminate();
     if (worker === w) worker = null;
     const message = err.message || 'WebGPU Worker crashed';
-    for (const [id, entry] of pendingCalls.entries()) {
-      pendingCalls.delete(id);
-      entry.reject(new Error(message));
+    const affected = new Set(latestAllModels.loadedModelIds);
+    for (const entry of pendingCalls.values()) {
+      if (entry.modelId) affected.add(entry.modelId);
+      entry.reject(new ModelExecutionError(message, 'worker'));
     }
-    latestAllModels = { ...latestAllModels, loadedModelIds: [] };
+    pendingCalls.clear();
+    const models = { ...latestAllModels.models };
+    for (const id of affected) {
+      models[id] = { ...models[id], state: 'error', error: message, currentFile: '' };
+    }
+    latestAllModels = { ...latestAllModels, loadedModelIds: [], models };
+    for (const id of affected) broadcastModelStatus(models[id]);
   };
 
   w.addEventListener('message', onMessage);
@@ -189,6 +218,7 @@ function ensureWorker(): Worker {
   w.postMessage({
     type: 'INIT_ENV',
     wasmBaseUrl: chrome.runtime.getURL('assets/wasm/'),
+    previousModels: latestAllModels.models,
   });
 
   return w;
@@ -252,15 +282,25 @@ function ensureKokoroWorker(): Worker {
   return w;
 }
 
-function callWorker<T>(payload: Record<string, unknown>): Promise<T> {
+function callWorker<T>(
+  payload: Record<string, unknown> & { localModelId?: LocalTranslationModelId },
+  onStatus?: (status: ModelStatus) => void,
+): Promise<T> {
   const w = ensureWorker();
   const id = `w_${++callCounter}_${Date.now()}`;
   return new Promise<T>((resolve, reject) => {
     pendingCalls.set(id, {
       resolve: (data) => resolve(data as T),
       reject,
+      modelId: payload.localModelId,
+      onStatus,
     });
-    w.postMessage({ ...payload, id });
+    try {
+      w.postMessage({ ...payload, id });
+    } catch (err) {
+      pendingCalls.delete(id);
+      reject(err);
+    }
   });
 }
 
@@ -468,6 +508,7 @@ async function handleTranslate(
   }
 
   const localModelId: LocalTranslationModelId = isLocalModelId(engine) ? engine : 'hy-mt-1.8b';
+  const version = unloadVersions.get(localModelId);
   const detectedSourceLang =
     sourceLang === 'auto' ? await detectLanguageLocal(text) : normalizeLangCode(sourceLang);
   const normalizedTarget = normalizeLangCode(targetLang);
@@ -492,14 +533,29 @@ async function handleTranslate(
     throw new Error('翻译请求已取消');
   }
 
-  const workerResult = await enqueueGpuTask<{
-    translatedText: string;
-    durationMs: number;
-    tokensGenerated?: number;
-    tokensPerSec?: number;
-    aborted?: boolean;
-  }>(requestId, priority, () =>
-    callWorker({
+  type WorkerResult = Pick<
+    TranslateResult, 'translatedText' | 'durationMs' | 'tokensGenerated' | 'tokensPerSec' | 'aborted'
+  >;
+  const workerResult = await enqueueGpuTask<WorkerResult>(requestId, priority, async () => {
+    let stage: PageModelProgress['stage'] | undefined;
+    function report(next: PageModelProgress['stage']) {
+      if (scene !== 'page' || stage === next) return;
+      stage = next;
+      chrome.runtime.sendMessage({
+        type: 'PAGE_MODEL_PROGRESS', requestId, stage,
+      } satisfies PageModelProgress).catch(() => {});
+    }
+    function onStatus(status: ModelStatus) {
+      if (status.state === 'ready') {
+        if (stage) report('translating');
+      } else if (stage !== 'retrying' && (status.state === 'loading' || status.state === 'downloading')) {
+        report(status.state);
+      }
+    }
+    // 若正与设置页或启动恢复共用一次加载，开始事件可能已经发过。
+    onStatus(latestAllModels.models[localModelId]);
+
+    const command = {
       type: 'TRANSLATE',
       requestId,
       localModelId,
@@ -512,8 +568,30 @@ async function handleTranslate(
       maxResidentModels: payload.maxResidentModels,
       style: payload.style,
       contextHint: payload.contextHint,
-    }),
-  );
+    };
+
+    // 同一次排队只允许恢复一次，加载、推理和 Worker 崩溃共用重试次数。
+    function checkCancelled() {
+      if (recentlyAborted.delete(requestId) || unloadVersions.get(localModelId) !== version) {
+        throw new Error('翻译请求已取消');
+      }
+    }
+    checkCancelled();
+    try {
+      return await callWorker<WorkerResult>(command, onStatus);
+    } catch (first) {
+      if (!(first instanceof ModelExecutionError)) throw first;
+      checkCancelled();
+      report('retrying');
+      try {
+        return await callWorker<WorkerResult>(command, onStatus);
+      } catch (err) {
+        checkCancelled();
+        if (err instanceof ModelExecutionError) throw new ModelExecutionError(err.message, err.modelFailure, true);
+        throw err;
+      }
+    }
+  });
 
   const result: TranslateResult = {
     requestId,
@@ -581,6 +659,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
           break;
         }
         case 'OFFSCREEN_MODEL_UNLOAD': {
+          invalidateRequests(message.localModelId);
           const all = await callWorker<AllModelsStatus>({
             type: 'UNLOAD',
             localModelId: message.localModelId,
@@ -590,6 +669,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
           break;
         }
         case 'OFFSCREEN_MODEL_CLEAR_CACHE': {
+          invalidateRequests(message.localModelId);
           const all = await callWorker<AllModelsStatus>({
             type: 'CLEAR_CACHE',
             localModelId: message.localModelId,
@@ -694,7 +774,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
           })
           .catch(() => {});
       }
-      sendResponse({ ok: false, error: errorText });
+      sendResponse(translationFailure(err));
     }
   })();
 
